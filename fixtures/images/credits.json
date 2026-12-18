@@ -1,0 +1,79 @@
+{
+    "lisbon-old-town-walk": {
+        "file": "lisbon-old-town-walk.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Alfama-CCBY.jpg",
+        "author": "Miguel Vieira",
+        "license": "CC BY 2.0",
+        "license_url": "https://creativecommons.org/licenses/by/2.0"
+    },
+    "porto-wine-cellars": {
+        "file": "porto-wine-cellars.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Rabelo_boats_and_Ribeira_seen_from_Cais_de_Gaia,_20250605_1623_9879.jpg",
+        "author": "Jakub Hałun",
+        "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0"
+    },
+    "douro-valley-3-day": {
+        "file": "douro-valley-3-day.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:The_Douro_Valley_vineyards_terraced.jpg",
+        "author": "mat's eye",
+        "license": "CC BY 2.0",
+        "license_url": "https://creativecommons.org/licenses/by/2.0"
+    },
+    "rome-colosseum-forum": {
+        "file": "rome-colosseum-forum.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Rome_Colosseum_exterior_panorama.jpg",
+        "author": "Nicholas Hartmann",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0"
+    },
+    "rome-food-trastevere": {
+        "file": "rome-food-trastevere.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Roma_Trastevere_(52363870438).jpg",
+        "author": "Jorge Franganillo",
+        "license": "CC BY 2.0",
+        "license_url": "https://creativecommons.org/licenses/by/2.0"
+    },
+    "florence-uffizi": {
+        "file": "florence-uffizi.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Florence_-_Uffizi_from_Arno.jpg",
+        "author": "Ingo Mehling",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0"
+    },
+    "iceland-golden-circle": {
+        "file": "iceland-golden-circle.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:%2BDer_aktivste_Geysir_Islands._04.jpg",
+        "author": "Holger Uwe Schmitt",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0"
+    },
+    "iceland-northern-lights": {
+        "file": "iceland-northern-lights.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Church_of_light.jpg",
+        "author": "AstroAnthony",
+        "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0"
+    },
+    "kyoto-temples-tea": {
+        "file": "kyoto-temples-tea.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:20260427_Goldener_Pavillon_01_im_Kinkaku-Ji-Tempel,_Kyoto,_Japan_anagoria.jpg",
+        "author": "Anagoria",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0"
+    },
+    "kyoto-arashiyama-bike": {
+        "file": "kyoto-arashiyama-bike.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:Arashiyama_-_Bamboo_Forest,_Kyoto,_Japan15.jpg",
+        "author": "dconvertini",
+        "license": "CC BY-SA 2.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/2.0"
+    },
+    "home-hero": {
+        "file": "home-hero.jpg",
+        "source": "https://commons.wikimedia.org/wiki/File:View_of_Lisbon_and_Tejo_-_01.jpg",
+        "author": "NorbertNagel",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0"
+    }
+}

@@ -1,0 +1,135 @@
+# Tour Booking — local environment.
+#
+#   ./bin/up.sh            start everything and wait for setup to finish (recommended)
+#   docker compose up -d   same, without waiting
+#   ./bin/test.sh          PHPUnit integration suite
+#
+# All credentials below are throw-away LOCAL development values, not secrets.
+
+name: tour-booking
+
+x-db-env: &db-env
+  WORDPRESS_DB_HOST: db:3306
+  WORDPRESS_DB_USER: wordpress
+  WORDPRESS_DB_PASSWORD: wordpress
+  WORDPRESS_DB_NAME: wordpress
+
+x-wp-config-extra: &wp-config-extra
+  # WP_DEBUG itself is defined by the image's wp-config.php from WORDPRESS_DEBUG.
+  WORDPRESS_DEBUG: "1"
+  WORDPRESS_CONFIG_EXTRA: |
+    define( 'WP_ENVIRONMENT_TYPE', 'local' );
+    define( 'WP_DEBUG_LOG', true );
+    define( 'WP_DEBUG_DISPLAY', false );
+
+services:
+  db:
+    image: mariadb:11.4.14
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: wordpress
+      MARIADB_ROOT_PASSWORD: root
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./docker/db-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  wordpress:
+    image: wordpress:7.2-php8.3-apache
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${WP_PORT:-8080}:80"
+    environment:
+      <<: [*db-env, *wp-config-extra]
+      MAILPIT_HOST: mailpit
+      MAILPIT_PORT: 1025
+    volumes:
+      - wp_data:/var/www/html
+      - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
+      - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+    healthcheck:
+      # Ready = entrypoint has written wp-config.php AND Apache serves a static core file.
+      test: ["CMD-SHELL", "test -f /var/www/html/wp-config.php && curl -fsS -o /dev/null http://localhost/wp-includes/images/blank.gif"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # One-shot, idempotent provisioning: install core, activate plugin, seed data.
+  setup:
+    image: wordpress:cli-3.0.1-php8.3
+    # The CLI image is Alpine (www-data = uid 82); the Apache image uses uid 33.
+    user: "33:33"
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_healthy
+    environment:
+      <<: [*db-env, *wp-config-extra]
+      HOME: /tmp
+      WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+      WP_URL: "http://localhost:${WP_PORT:-8080}"
+      WP_TITLE: "Tour Booking Demo"
+      WP_ADMIN_USER: admin
+      WP_ADMIN_PASSWORD: admin
+      WP_ADMIN_EMAIL: admin@tours.test
+      WP_TIMEZONE: "${WP_TIMEZONE:-Europe/London}"
+      SETUP_DB_WAIT_TRIES: "${SETUP_DB_WAIT_TRIES:-60}"
+      MAILPIT_UI_PORT: "${MAILPIT_UI_PORT:-8025}"
+      DEMO_SITE: "${DEMO_SITE:-1}"
+    volumes:
+      - wp_data:/var/www/html
+      - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
+      - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ./docker/setup.sh:/scripts/setup.sh:ro
+      - ./fixtures:/fixtures:ro
+      - ./docker/demo:/demo:ro
+    entrypoint: ["bash", "/scripts/setup.sh"]
+    restart: "no"
+
+  mailpit:
+    image: axllent/mailpit:v1.28
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+
+  # PHPUnit integration suite + adversarial runner (profile "test": not started by `up`).
+  phpunit:
+    profiles: ["test"]
+    build:
+      context: ./docker/phpunit
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: [*db-env, *wp-config-extra]
+      HOME: /tmp
+      COMPOSER_HOME: /tmp/composer
+      WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+      MAILPIT_HOST: mailpit   # WP-CLI processes started by the adversarial suite send mail too
+      MAILPIT_PORT: 1025
+      WPTB_HTTP_BASE: "http://wordpress"
+      WPTB_HTTP_HOST: "localhost:${WP_PORT:-8080}"
+    working_dir: /repo
+    volumes:
+      - .:/repo
+      - vendor:/repo/vendor
+      - composer_cache:/tmp/composer
+      - wp_data:/var/www/html
+      - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
+      - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+    entrypoint: ["bash", "/repo/docker/phpunit/entrypoint.sh"]
+
+volumes:
+  db_data:
+  wp_data:
+  vendor:
+  composer_cache:

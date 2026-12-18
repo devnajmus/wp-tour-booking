@@ -1,0 +1,245 @@
+/*
+ * Tour Booking - front end. Everything is scoped under .wptb (or the plugin's own
+ * template wrappers), inherits the theme's fonts and colours via CSS custom properties
+ * with fallbacks, and uses the theme's button styles where it can.
+ */
+
+.wptb {
+	--wptb-text: var(--wp--preset--color--contrast, #1e1e1e);
+	--wptb-bg: var(--wp--preset--color--base, #fff);
+	--wptb-muted: color-mix(in srgb, var(--wptb-text) 62%, transparent);
+	--wptb-line: color-mix(in srgb, var(--wptb-text) 13%, transparent);
+	--wptb-soft: color-mix(in srgb, var(--wptb-text) 4%, var(--wptb-bg));
+	--wptb-accent: var(--wptb-text);
+	--wptb-ok: #1b7a3f;
+	--wptb-ok-bg: #e7f5ec;
+	--wptb-warn: #8a5300;
+	--wptb-warn-bg: #fff3dc;
+	--wptb-bad: #b42318;
+	--wptb-bad-bg: #fdecea;
+	--wptb-radius: 14px;
+	--wptb-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 8px 24px rgb(0 0 0 / 6%);
+	box-sizing: border-box;
+}
+.wptb *, .wptb *::before, .wptb *::after { box-sizing: inherit; }
+
+.wptb .screen-reader-text {
+	position: absolute !important; width: 1px; height: 1px; overflow: hidden;
+	clip: rect(1px, 1px, 1px, 1px); white-space: nowrap;
+}
+.wptb-muted { color: var(--wptb-muted); font-weight: normal; }
+.wptb-eyebrow {
+	margin: 0 0 .35rem; font-size: .78rem; font-weight: 600; letter-spacing: .08em;
+	text-transform: uppercase; color: var(--wptb-muted, #666);
+}
+.wptb-eyebrow a { color: inherit; text-decoration: none; }
+.wptb-eyebrow a:hover { text-decoration: underline; }
+
+/* Buttons: inherit the theme's button colours where available. */
+.wptb-button {
+	display: inline-flex; align-items: center; justify-content: center; gap: .4em; white-space: nowrap;
+	padding: .7em 1.25em; border-radius: 999px; font-weight: 600; line-height: 1.2; text-decoration: none;
+	background: var(--wp--preset--color--contrast, #1e1e1e); color: var(--wp--preset--color--base, #fff);
+	transition: transform .15s ease, opacity .15s ease;
+}
+.wptb-button:hover { opacity: .88; }
+.wptb-button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.wptb-button--small { padding: .55em 1em; font-size: .9rem; }
+
+/* Badges & chips */
+.wptb-badge {
+	display: inline-block; padding: .25em .65em; border-radius: 999px; white-space: nowrap;
+	font-size: .78rem; font-weight: 600; line-height: 1.3;
+	background: var(--wptb-ok-bg); color: var(--wptb-ok);
+}
+.wptb-badge--limited { background: var(--wptb-warn-bg); color: var(--wptb-warn); }
+.wptb-badge--sold-out, .wptb-badge--none { background: var(--wptb-bad-bg); color: var(--wptb-bad); }
+.wptb-chip {
+	display: inline-flex; align-items: center; gap: .35em; padding: .2em .6em; border-radius: 6px;
+	font-size: .82rem; border: 1px solid var(--wptb-line); background: var(--wptb-bg);
+}
+.wptb-chip::before { content: ""; width: .5em; height: .5em; border-radius: 50%; background: var(--wptb-ok); }
+.wptb-chip--limited::before { background: #d97706; }
+.wptb-chip--sold-out { color: var(--wptb-muted); text-decoration: line-through; }
+.wptb-chip--sold-out::before { background: var(--wptb-bad); }
+
+/* ---------- Tour cards ---------- */
+.wptb-tour-grid {
+	list-style: none; margin: 0 auto; padding: 0; display: grid; gap: clamp(1rem, 2.5vw, 1.75rem);
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+	max-width: var(--wp--style--global--wide-size, 1340px);
+}
+.wptb-tour-card {
+	position: relative; display: flex; flex-direction: column; margin: 0; overflow: hidden;
+	background: var(--wptb-bg); border: 1px solid var(--wptb-line); border-radius: var(--wptb-radius);
+	box-shadow: var(--wptb-shadow); transition: transform .2s ease, box-shadow .2s ease;
+}
+.wptb-tour-card:hover { transform: translateY(-3px); box-shadow: 0 2px 4px rgb(0 0 0 / 6%), 0 16px 32px rgb(0 0 0 / 10%); }
+.wptb-tour-card:focus-within { outline: 2px solid var(--wptb-text); outline-offset: 2px; }
+.wptb-tour-card__media { position: relative; display: block; aspect-ratio: 3 / 2; overflow: hidden; background: var(--wptb-soft); }
+.wptb-tour-card__media img, .wptb-tour-card__image {
+	display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .4s ease;
+}
+.wptb-tour-card:hover .wptb-tour-card__media img { transform: scale(1.04); }
+.wptb-tour-card__placeholder {
+	display: grid; place-items: center; height: 100%; font-size: 3rem; font-weight: 700; color: var(--wptb-muted);
+}
+.wptb-tour-card__media .wptb-badge { position: absolute; top: .8rem; left: .8rem; box-shadow: 0 2px 8px rgb(0 0 0 / 15%); }
+.wptb-tour-card__body { display: flex; flex-direction: column; flex: 1; gap: .6rem; padding: 1.1rem 1.2rem 1.2rem; }
+.wptb-tour-card__body > * { margin: 0; }
+.wptb-tour-card__title { font-size: 1.2rem; line-height: 1.3; }
+.wptb-tour-card__title a { color: inherit; text-decoration: none; }
+.wptb-tour-card__title a::after { content: ""; position: absolute; inset: 0; } /* whole card clickable */
+.wptb-tour-card__excerpt { font-size: .95rem; color: var(--wptb-muted); line-height: 1.5; }
+.wptb-tour-card__dates { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .85rem; }
+.wptb-tour-card__dates ul { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; padding: 0; list-style: none; }
+.wptb-tour-card__dates-label { color: var(--wptb-muted); }
+.wptb-tour-card__footer {
+	display: flex; align-items: flex-end; justify-content: space-between; gap: .75rem; margin-top: auto;
+	padding-top: .85rem; border-top: 1px solid var(--wptb-line);
+}
+.wptb-tour-card__price { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .35rem; font-size: .85rem; }
+.wptb-tour-card__price strong { font-size: 1.3rem; }
+.wptb-tour-card__duration { flex-basis: 100%; color: var(--wptb-muted); }
+.wptb-tour-card__footer .wptb-button { position: relative; z-index: 1; }
+.wptb-tour-card--sold-out .wptb-tour-card__media img { filter: grayscale(.6); }
+.wptb-empty { padding: 2rem; text-align: center; border: 1px dashed var(--wptb-line); border-radius: var(--wptb-radius); }
+
+/* ---------- Archive ---------- */
+.wptb-archive { max-width: var(--wp--style--global--wide-size, 1340px); margin-inline: auto; }
+.wptb-archive__header { margin-bottom: clamp(1.5rem, 4vw, 2.5rem); }
+.wptb-archive__header > * { margin-top: 0; }
+.wptb-archive__title { margin: 0 0 .5rem; font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.1; }
+.wptb-archive__description { max-width: 46rem; color: var(--wptb-muted); }
+.wptb-pills { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.25rem; }
+.wptb-pill {
+	padding: .45em 1em; border-radius: 999px; border: 1px solid var(--wptb-line);
+	color: inherit; text-decoration: none; font-size: .9rem; font-weight: 500;
+}
+.wptb-pill:hover { border-color: var(--wptb-text); }
+.wptb-pill.is-current { background: var(--wptb-text); border-color: var(--wptb-text); color: var(--wptb-bg); }
+.wptb-pagination { margin-top: 2.5rem; display: flex; justify-content: center; gap: .4rem; }
+.wptb-pagination .page-numbers { padding: .45em .85em; border-radius: 8px; border: 1px solid var(--wptb-line); text-decoration: none; color: inherit; }
+.wptb-pagination .current { background: var(--wptb-text); color: var(--wptb-bg); }
+
+/* ---------- Single tour (plugin block template parts) ---------- */
+.wptb-tour-header { margin-bottom: 1.25rem; }
+.wptb-tour-header .wptb-eyebrow a { color: inherit; }
+.wptb-tour-title { margin: 0; font-size: clamp(2rem, 5vw, 3.4rem); line-height: 1.1; }
+.wptb-tour-hero { border-radius: var(--wptb-radius, 14px); overflow: hidden; }
+.wptb-tour-hero img { border-radius: inherit; }
+@media (max-width: 700px) {
+	.wptb-tour-hero, .wptb-tour-hero img { aspect-ratio: 4 / 3 !important; }
+}
+
+.wptb-tour { margin-top: .5rem; }
+.wptb-credit { margin: 0 0 1.25rem; font-size: .75rem; color: var(--wptb-muted); text-align: right; }
+.wptb-facts {
+	list-style: none; margin: 0 0 2rem; padding: 1rem 1.25rem; display: grid; gap: 1rem;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+	background: var(--wptb-soft); border: 1px solid var(--wptb-line); border-radius: var(--wptb-radius);
+}
+.wptb-facts li { display: flex; flex-direction: column; gap: .15rem; }
+.wptb-facts__label { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--wptb-muted); }
+.wptb-facts__value { font-weight: 600; }
+.wptb-facts__value small { font-weight: normal; color: var(--wptb-muted); }
+.wptb-jump { display: none; margin: -1rem 0 2rem; }
+.wptb-jump .wptb-button { width: 100%; }
+
+.wptb-tour__layout { display: grid; gap: clamp(2rem, 4vw, 3.5rem); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 960px) {
+	.wptb-tour__layout { grid-template-columns: minmax(0, 1fr) minmax(22rem, 26rem); align-items: start; }
+	.wptb-tour__aside { position: sticky; top: 1.5rem; }
+}
+@media (max-width: 959px) {
+	.wptb-jump { display: block; }
+}
+.wptb-section + .wptb-section { margin-top: 2.5rem; }
+.wptb-section__title { margin: 0 0 1rem; font-size: 1.5rem; }
+.wptb-prose > :first-child { margin-top: 0; }
+.wptb-prose { line-height: 1.7; }
+.wptb-info { margin: 0; display: grid; gap: 0; border-top: 1px solid var(--wptb-line); }
+.wptb-info > div { display: grid; grid-template-columns: minmax(8rem, 12rem) 1fr; gap: .5rem 1.5rem; padding: .9rem 0; border-bottom: 1px solid var(--wptb-line); }
+.wptb-info dt { font-weight: 600; }
+.wptb-info dd { margin: 0; color: var(--wptb-muted); }
+@media (max-width: 600px) { .wptb-info > div { grid-template-columns: 1fr; } }
+
+/* ---------- Booking card ---------- */
+.wptb-card { background: var(--wptb-bg); border: 1px solid var(--wptb-line); border-radius: var(--wptb-radius); box-shadow: var(--wptb-shadow); }
+.wptb-booking { padding: clamp(1.1rem, 3vw, 1.6rem); scroll-margin-top: 1.5rem; }
+.wptb-booking__header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; margin-bottom: 1rem; }
+.wptb-booking__title { margin: 0; font-size: 1.35rem; }
+.wptb-booking__price { margin: 0; }
+.wptb-booking__price strong { font-size: 1.35rem; }
+.wptb-booking__empty { margin: 0; padding: 1rem; background: var(--wptb-soft); border-radius: 10px; }
+
+.wptb-form { display: grid; gap: 1.35rem; margin: 0; }
+.wptb-step { margin: 0; padding: 0; border: 0; min-width: 0; }
+.wptb-step__title { display: flex; align-items: center; gap: .5rem; margin: 0 0 .65rem; padding: 0; font-weight: 700; font-size: 1rem; }
+.wptb-step__title label { font-weight: inherit; }
+.wptb-step__num {
+	display: inline-grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; flex: none;
+	font-size: .8rem; background: var(--wptb-text); color: var(--wptb-bg);
+}
+
+.wptb-departure-list { display: grid; gap: .5rem; max-height: 21rem; overflow-y: auto; padding: 2px; }
+.wptb-departure {
+	position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; padding: .7rem .85rem; cursor: pointer;
+	border: 1px solid var(--wptb-line); border-radius: 10px; background: var(--wptb-bg);
+	transition: border-color .15s ease, background .15s ease;
+}
+.wptb-departure:hover { border-color: var(--wptb-text); }
+.wptb-departure input { margin: 0; accent-color: var(--wptb-text); width: 1.1rem; height: 1.1rem; flex: none; }
+.wptb-departure:has(input:checked) { border-color: var(--wptb-text); background: var(--wptb-soft); box-shadow: inset 0 0 0 1px var(--wptb-text); }
+.wptb-departure:has(input:focus-visible) { outline: 2px solid var(--wptb-text); outline-offset: 2px; }
+.wptb-departure--sold-out { cursor: not-allowed; color: var(--wptb-muted); background: var(--wptb-soft); }
+.wptb-departure--sold-out:hover { border-color: var(--wptb-line); }
+.wptb-departure__when { display: flex; flex-direction: column; line-height: 1.3; }
+.wptb-departure__date { font-weight: 600; white-space: nowrap; }
+.wptb-departure__time { font-size: .85rem; color: var(--wptb-muted); }
+.wptb-departure .wptb-badge { margin-left: auto; }
+
+.wptb-field { display: grid; gap: .3rem; }
+.wptb-field + .wptb-field, .wptb-more .wptb-field { margin-top: .8rem; }
+.wptb-field label { font-weight: 600; font-size: .9rem; }
+.wptb-field input, .wptb-field select, .wptb-field textarea {
+	width: 100%; padding: .65rem .8rem; font: inherit; font-size: 1rem; color: inherit;
+	background: var(--wptb-bg); border: 1px solid color-mix(in srgb, var(--wptb-text) 28%, transparent); border-radius: 8px;
+}
+.wptb-field select { max-width: 9rem; cursor: pointer; }
+.wptb-field input:focus, .wptb-field select:focus, .wptb-field textarea:focus { outline: 2px solid var(--wptb-text); outline-offset: 1px; border-color: transparent; }
+.wptb-help { margin: 0; font-size: .85rem; color: var(--wptb-muted); }
+.wptb-more { margin-top: .9rem; }
+.wptb-more summary { cursor: pointer; font-size: .9rem; font-weight: 600; }
+.wptb-invalid input, .wptb-invalid select, .wptb-invalid textarea, fieldset.wptb-invalid .wptb-departure-list {
+	border-color: var(--wptb-bad); outline: 2px solid var(--wptb-bad); outline-offset: 1px; border-radius: 8px;
+}
+
+.wptb-summary { padding: 1rem; border-radius: 10px; background: var(--wptb-soft); border: 1px solid var(--wptb-line); }
+.wptb-summary__row { display: flex; justify-content: space-between; gap: 1rem; }
+.wptb-summary__line { color: var(--wptb-muted); }
+.wptb-summary__total { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--wptb-line); font-size: 1.15rem; align-items: baseline; }
+.wptb-summary__total strong { font-size: 1.4rem; }
+.wptb-summary .wptb-help { margin-top: .5rem; }
+.wptb-submit { width: 100%; justify-content: center; padding-block: .9em !important; font-size: 1.05rem !important; cursor: pointer; }
+.wptb-submit[disabled] { opacity: .6; cursor: progress; }
+
+.wptb-notice { padding: 1rem 1.1rem; border-radius: 10px; margin: 0 0 1.25rem; border: 1px solid; }
+.wptb-notice:focus { outline: none; }
+.wptb-notice p { margin: .35rem 0; }
+.wptb-notice__title { font-weight: 700; }
+.wptb-notice--success { border-color: color-mix(in srgb, var(--wptb-ok) 35%, transparent); background: var(--wptb-ok-bg); color: #0f3d21; }
+.wptb-notice--error { border-color: color-mix(in srgb, var(--wptb-bad) 35%, transparent); background: var(--wptb-bad-bg); color: #6b1510; }
+.wptb-notice a { color: inherit; font-weight: 600; }
+.wptb-receipt { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem 1rem; margin: .75rem 0; }
+.wptb-receipt dt { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; opacity: .75; }
+.wptb-receipt dd { margin: 0; font-weight: 700; }
+.wptb-receipt code { font-size: 1em; background: none; padding: 0; }
+
+.wptb-hp { position: absolute !important; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+	.wptb-tour-card, .wptb-tour-card__media img, .wptb-button { transition: none; }
+	.wptb-tour-card:hover { transform: none; }
+	.wptb-tour-card:hover .wptb-tour-card__media img { transform: none; }
+}

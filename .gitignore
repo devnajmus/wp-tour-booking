@@ -1,0 +1,27 @@
+# Dependencies (installed on demand, never committed)
+/vendor/
+node_modules/
+
+# Local environment overrides / secrets
+.env
+.env.*
+!.env.example
+
+# Test & tool output
+/.phpunit.cache/
+/.phpunit.result.cache
+/tests/_output/
+*.log
+
+# Submission artefacts built from the repo
+/submission.zip
+/dist/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Assignment brief: local reference only, not part of the submission
+/ASSIGNMENT.md

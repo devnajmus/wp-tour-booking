@@ -1,0 +1,282 @@
+<?php
+/**
+ * Loads demo data from a JSON fixture. Idempotent:
+ *  - destinations matched by slug, tours by slug;
+ *  - departures by (tour, date, time) - dates are "today + offset" in the site timezone,
+ *    so demo data never goes stale;
+ *  - bookings by their fixed idempotency key, created THROUGH BookingService so seat
+ *    counters are consistent by construction.
+ *
+ * @package TourBooking
+ */
+
+namespace TourBooking\Cli;
+
+use TourBooking\Bookings\BookingRequest;
+use TourBooking\Bookings\BookingStatus;
+use TourBooking\Plugin;
+use TourBooking\Support\DatabaseException;
+use TourBooking\Support\Db;
+use TourBooking\Tours\TourPostType;
+
+defined( 'ABSPATH' ) || exit;
+
+final class Seeder {
+
+	/** @var array<string,int> */
+	private array $stats = array(
+		'destinations' => 0,
+		'tours'        => 0,
+		'departures'   => 0,
+		'bookings'     => 0,
+		'skipped'      => 0,
+		'images'       => 0,
+	);
+
+	/** Marks attachments created by the seeder (so --reset can remove them). */
+	public const IMAGE_META = '_wptb_seed_image';
+
+	private string $base_dir = '';
+
+	public function __construct( private Plugin $plugin ) {}
+
+	/**
+	 * Sets a tour's featured image from a fixture file, once: tours that already have
+	 * one (seeded earlier or chosen by an editor) are left alone.
+	 *
+	 * @param array{file?:string,alt?:string,credit?:string} $image
+	 */
+	private function featured_image( int $tour_id, array $image ): void {
+		if ( empty( $image['file'] ) || '' === $this->base_dir || has_post_thumbnail( $tour_id ) ) {
+			return;
+		}
+		$base = realpath( $this->base_dir );
+		$path = realpath( $this->base_dir . '/' . $image['file'] );
+		if ( ! $base || ! $path || ! str_starts_with( $path, $base . DIRECTORY_SEPARATOR ) || ! is_file( $path ) ) {
+			throw new \RuntimeException( 'Fixture image not found inside the fixture directory: ' . $image['file'] );
+		}
+
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/media.php';
+		require_once ABSPATH . 'wp-admin/includes/image.php';
+
+		// media_handle_sideload() moves the file, so hand it a temporary copy.
+		$tmp = wp_tempnam( basename( $path ) );
+		copy( $path, $tmp );
+		$attachment_id = media_handle_sideload(
+			array(
+				'name'     => basename( $path ),
+				'tmp_name' => $tmp,
+			),
+			$tour_id,
+			null,
+			array( 'post_excerpt' => (string) ( $image['credit'] ?? '' ) ) // Caption = photo credit.
+		);
+		if ( is_wp_error( $attachment_id ) ) {
+			wp_delete_file( $tmp );
+			throw new \RuntimeException( 'Could not import ' . $image['file'] . ': ' . $attachment_id->get_error_message() );
+		}
+		update_post_meta( $attachment_id, '_wp_attachment_image_alt', sanitize_text_field( (string) ( $image['alt'] ?? '' ) ) );
+		update_post_meta( $attachment_id, self::IMAGE_META, sanitize_text_field( $image['file'] ) );
+		set_post_thumbnail( $tour_id, $attachment_id );
+		++$this->stats['images'];
+	}
+
+	/**
+	 * @param array<string,mixed> $data     Decoded fixture.
+	 * @param string               $base_dir Directory of the fixture file; tour images are resolved inside it.
+	 * @return array<string,int> Created counts.
+	 */
+	public function seed( array $data, string $base_dir = '' ): array {
+		$this->base_dir = $base_dir;
+		add_filter( 'wptb_send_emails', '__return_false' );
+		try {
+			foreach ( (array) ( $data['destinations'] ?? array() ) as $destination ) {
+				$this->destination( (array) $destination, 0 );
+			}
+			$tour_ids = array();
+			foreach ( (array) ( $data['tours'] ?? array() ) as $tour ) {
+				$tour                       = (array) $tour;
+				$tour_ids[ $tour['slug'] ] = $this->tour( $tour );
+				$this->featured_image( $tour_ids[ $tour['slug'] ], (array) ( $tour['image'] ?? array() ) );
+			}
+			foreach ( (array) ( $data['bookings'] ?? array() ) as $booking ) {
+				$this->booking( (array) $booking, $tour_ids, (array) ( $data['tours'] ?? array() ) );
+			}
+		} finally {
+			remove_filter( 'wptb_send_emails', '__return_false' );
+		}
+		return $this->stats;
+	}
+
+	/** Delete all plugin data (tours, destinations, departures, bookings). */
+	public function reset(): void {
+		foreach ( get_posts( array( 'post_type' => 'attachment', 'post_status' => 'any', 'numberposts' => -1, 'fields' => 'ids', 'meta_key' => self::IMAGE_META ) ) as $attachment_id ) { // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+			wp_delete_attachment( (int) $attachment_id, true );
+		}
+		Db::execute( 'DELETE FROM ' . Db::table( 'bookings' ) );
+		Db::execute( 'DELETE FROM ' . Db::table( 'departures' ) );
+
+		$ids = get_posts(
+			array(
+				'post_type'   => TourPostType::POST_TYPE,
+				'post_status' => 'any',
+				'numberposts' => -1,
+				'fields'      => 'ids',
+			)
+		);
+		foreach ( $ids as $id ) {
+			wp_delete_post( (int) $id, true );
+		}
+		$terms = get_terms(
+			array(
+				'taxonomy'   => TourPostType::TAXONOMY,
+				'hide_empty' => false,
+				'fields'     => 'ids',
+			)
+		);
+		foreach ( is_array( $terms ) ? $terms : array() as $term_id ) {
+			wp_delete_term( (int) $term_id, TourPostType::TAXONOMY );
+		}
+	}
+
+	private function destination( array $item, int $parent ): void {
+		$existing = get_term_by( 'slug', $item['slug'], TourPostType::TAXONOMY );
+		if ( $existing ) {
+			$term_id = (int) $existing->term_id;
+		} else {
+			$created = wp_insert_term(
+				$item['name'],
+				TourPostType::TAXONOMY,
+				array(
+					'slug'   => $item['slug'],
+					'parent' => $parent,
+				)
+			);
+			if ( is_wp_error( $created ) ) {
+				return;
+			}
+			$term_id = (int) $created['term_id'];
+			++$this->stats['destinations'];
+		}
+		foreach ( (array) ( $item['children'] ?? array() ) as $child ) {
+			$this->destination( (array) $child, $term_id );
+		}
+	}
+
+	private function tour( array $tour ): int {
+		$existing = get_posts(
+			array(
+				'post_type'   => TourPostType::POST_TYPE,
+				'name'        => $tour['slug'],
+				'post_status' => 'any',
+				'numberposts' => 1,
+				'fields'      => 'ids',
+			)
+		);
+
+		if ( $existing ) {
+			$tour_id = (int) $existing[0];
+		} else {
+			$tour_id = wp_insert_post(
+				array(
+					'post_type'    => TourPostType::POST_TYPE,
+					'post_status'  => 'publish',
+					'post_name'    => $tour['slug'],
+					'post_title'   => $tour['title'],
+					'post_excerpt' => $tour['excerpt'] ?? '',
+					'post_content' => $tour['content'] ?? '',
+					'meta_input'   => array(
+						TourPostType::META_PRICE           => $tour['price'],
+						TourPostType::META_DURATION_DAYS   => $tour['duration_days'] ?? 1,
+						TourPostType::META_MEETING_POINT   => $tour['meeting_point'] ?? '',
+						TourPostType::META_MAX_PER_BOOKING => $tour['max_per_booking'] ?? TourPostType::DEFAULT_MAX_PER_BOOKING,
+					),
+				),
+				true
+			);
+			if ( is_wp_error( $tour_id ) ) {
+				throw new \RuntimeException( 'Could not create tour ' . $tour['slug'] . ': ' . $tour_id->get_error_message() );
+			}
+			wp_set_object_terms( $tour_id, (array) ( $tour['destinations'] ?? array() ), TourPostType::TAXONOMY );
+			++$this->stats['tours'];
+		}
+
+		foreach ( (array) ( $tour['departures'] ?? array() ) as $departure ) {
+			[ $date, $time ] = $this->slot( (array) $departure );
+			try {
+				$this->plugin->departures()->create( $tour_id, $date, $time, (int) $departure['capacity'] );
+				++$this->stats['departures'];
+			} catch ( DatabaseException $e ) {
+				if ( ! $e->is_duplicate_key( 'tour_slot' ) ) {
+					throw $e;
+				}
+			}
+		}
+		return $tour_id;
+	}
+
+	/**
+	 * @param array<string,int> $tour_ids slug => id
+	 * @param array<int,mixed>  $tours    Fixture tours (to resolve departure indexes).
+	 */
+	private function booking( array $item, array $tour_ids, array $tours ): void {
+		$repository = $this->plugin->booking_repository();
+		if ( $repository->find_by_idempotency_key( $item['key'] ) ) {
+			++$this->stats['skipped'];
+			return;
+		}
+
+		$tour_fixture = null;
+		foreach ( $tours as $tour ) {
+			if ( ( (array) $tour )['slug'] === $item['tour'] ) {
+				$tour_fixture = (array) $tour;
+			}
+		}
+		$tour_id = $tour_ids[ $item['tour'] ] ?? 0;
+		$slot    = $tour_fixture['departures'][ (int) $item['departure'] ] ?? null;
+		if ( ! $tour_id || ! $slot ) {
+			++$this->stats['skipped'];
+			return;
+		}
+		[ $date, $time ] = $this->slot( (array) $slot );
+		$departure       = $this->plugin->departures()->find_slot( $tour_id, $date, $time );
+		if ( ! $departure ) {
+			++$this->stats['skipped'];
+			return;
+		}
+
+		$service = $this->plugin->bookings();
+		$result  = $service->create(
+			BookingRequest::from_input(
+				array(
+					'idempotency_key' => $item['key'],
+					'departure_id'    => (string) $departure->id,
+					'seats'           => (string) $item['seats'],
+					'name'            => $item['name'],
+					'email'           => $item['email'],
+					'phone'           => $item['phone'] ?? '',
+					'notes'           => $item['notes'] ?? '',
+				)
+			)
+		);
+
+		$status = BookingStatus::from( $item['status'] ?? 'pending' );
+		if ( BookingStatus::Confirmed === $status ) {
+			$service->confirm( $result->booking->id );
+		} elseif ( BookingStatus::Cancelled === $status ) {
+			$service->cancel( $result->booking->id );
+		}
+		++$this->stats['bookings'];
+	}
+
+	/** @return array{0:string,1:string} Site-local date and time for a fixture slot. */
+	private function slot( array $departure ): array {
+		$date = $this->plugin->rules()->clock()->now()
+			->setTime( 0, 0 )
+			->modify( '+' . (int) $departure['offset_days'] . ' days' )
+			->format( 'Y-m-d' );
+		$time = ( $departure['time'] ?? '09:00' ) . ':00';
+		return array( $date, substr( $time, 0, 8 ) );
+	}
+}

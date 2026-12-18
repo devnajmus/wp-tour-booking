@@ -1,0 +1,127 @@
+<?php
+/**
+ * Custom tables, schema versioning and upgrades.
+ *
+ * Tables are explicitly InnoDB: bookings depend on transactions and row locks.
+ * Later tasks add columns by bumping VERSION; dbDelta() applies the difference.
+ *
+ * @package TourBooking
+ */
+
+namespace TourBooking\Install;
+
+use TourBooking\Support\Db;
+
+defined( 'ABSPATH' ) || exit;
+
+final class Schema {
+
+	public const VERSION        = '1.0.0';
+	public const OPTION         = 'wptb_db_version';
+	public const CHECK_CAPACITY = 'wptb_seats_within_capacity';
+
+	public static function maybe_upgrade(): void {
+		if ( get_option( self::OPTION ) !== self::VERSION ) {
+			self::install();
+		}
+	}
+
+	public static function install(): void {
+		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+
+		dbDelta( self::table_sql() );
+		self::ensure_capacity_check();
+
+		update_option( self::OPTION, self::VERSION, true );
+	}
+
+	/** @return string[] */
+	public static function table_sql(): array {
+		$collate    = Db::wpdb()->get_charset_collate();
+		$departures = Db::table( 'departures' );
+		$bookings   = Db::table( 'bookings' );
+
+		// dbDelta format rules: one column per line, two spaces after PRIMARY KEY, KEY not INDEX.
+		return array(
+			"CREATE TABLE {$departures} (
+  id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  tour_id bigint(20) unsigned NOT NULL,
+  start_date date NOT NULL,
+  start_time time NOT NULL DEFAULT '09:00:00',
+  capacity smallint(5) unsigned NOT NULL,
+  seats_reserved smallint(5) unsigned NOT NULL DEFAULT 0,
+  status varchar(20) NOT NULL DEFAULT 'scheduled',
+  created_at datetime NOT NULL,
+  updated_at datetime NOT NULL,
+  PRIMARY KEY  (id),
+  UNIQUE KEY tour_slot (tour_id,start_date,start_time),
+  KEY start_date_status (start_date,status)
+) ENGINE=InnoDB {$collate};",
+			"CREATE TABLE {$bookings} (
+  id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  booking_ref char(12) NOT NULL,
+  idempotency_key char(36) NOT NULL,
+  request_hash char(64) NOT NULL,
+  departure_id bigint(20) unsigned NOT NULL,
+  tour_id bigint(20) unsigned NOT NULL,
+  user_id bigint(20) unsigned DEFAULT NULL,
+  customer_name varchar(190) NOT NULL,
+  customer_email varchar(190) NOT NULL,
+  customer_phone varchar(40) NOT NULL DEFAULT '',
+  seats smallint(5) unsigned NOT NULL,
+  unit_price decimal(10,2) NOT NULL,
+  total decimal(10,2) NOT NULL,
+  currency char(3) NOT NULL,
+  status varchar(20) NOT NULL DEFAULT 'pending',
+  notes text NULL,
+  confirmed_at datetime DEFAULT NULL,
+  cancelled_at datetime DEFAULT NULL,
+  created_at datetime NOT NULL,
+  updated_at datetime NOT NULL,
+  PRIMARY KEY  (id),
+  UNIQUE KEY booking_ref (booking_ref),
+  UNIQUE KEY idempotency_key (idempotency_key),
+  KEY departure_status (departure_id,status),
+  KEY user_id (user_id),
+  KEY customer_email (customer_email)
+) ENGINE=InnoDB {$collate};",
+		);
+	}
+
+	/**
+	 * Database-level backstop: seats_reserved may never exceed capacity.
+	 * dbDelta cannot manage CHECK constraints, so it is added separately.
+	 * Application code never relies on it (WordPress runs MySQL in non-strict mode,
+	 * so every seat change is guarded in its own WHERE clause).
+	 */
+	private static function ensure_capacity_check(): void {
+		$wpdb  = Db::wpdb();
+		$table = Db::table( 'departures' );
+
+		$exists = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+				 WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = %s AND CONSTRAINT_NAME = %s',
+				$table,
+				self::CHECK_CAPACITY
+			)
+		);
+		if ( $exists > 0 ) {
+			return;
+		}
+
+		try {
+			Db::execute( "ALTER TABLE {$table} ADD CONSTRAINT " . self::CHECK_CAPACITY . ' CHECK (seats_reserved <= capacity)' );
+		} catch ( \TourBooking\Support\DatabaseException $e ) {
+			// Older MySQL versions parse but ignore CHECK; nothing else to do.
+			error_log( '[tour-booking] could not add CHECK constraint: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions
+		}
+	}
+
+	/** Used by uninstall.php only. */
+	public static function drop(): void {
+		Db::execute( 'DROP TABLE IF EXISTS ' . Db::table( 'bookings' ) );
+		Db::execute( 'DROP TABLE IF EXISTS ' . Db::table( 'departures' ) );
+		delete_option( self::OPTION );
+	}
+}

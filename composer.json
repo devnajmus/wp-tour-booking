@@ -1,0 +1,21 @@
+{
+    "name": "devnajmus/wp-tour-booking",
+    "description": "Tour Booking WordPress plugin - development tooling (tests). The plugin itself has no runtime Composer dependencies.",
+    "type": "project",
+    "license": "GPL-2.0-or-later",
+    "require-dev": {
+        "phpunit/phpunit": "^9.6",
+        "yoast/phpunit-polyfills": "^4.0",
+        "wp-phpunit/wp-phpunit": "7.2.0"
+    },
+    "config": {
+        "platform": {
+            "php": "8.3.0"
+        },
+        "sort-packages": true,
+        "optimize-autoloader": true
+    },
+    "scripts": {
+        "test": "phpunit"
+    }
+}

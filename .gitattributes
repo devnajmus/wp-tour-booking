@@ -1,0 +1,16 @@
+# Normalise line endings: scripts are executed inside Linux containers,
+# so CRLF from a Windows checkout would break them.
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.php  text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.sql  text eol=lf
+
+*.png  binary
+*.jpg  binary
+*.gif  binary
+*.zip  binary
+*.pdf  binary
+*.docx binary

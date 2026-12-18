@@ -1,0 +1,437 @@
+{
+  "_comment": "Demo data for `wp tour-booking seed`. Departure dates are offsets (days) from today in the site timezone, so the demo never goes stale. Bookings use fixed idempotency keys so re-seeding is idempotent. All people and e-mail addresses are fictional (example.com).",
+  "destinations": [
+    {
+      "name": "Portugal",
+      "slug": "portugal",
+      "children": [
+        {
+          "name": "Lisbon",
+          "slug": "lisbon"
+        },
+        {
+          "name": "Porto",
+          "slug": "porto"
+        }
+      ]
+    },
+    {
+      "name": "Italy",
+      "slug": "italy",
+      "children": [
+        {
+          "name": "Rome",
+          "slug": "rome"
+        },
+        {
+          "name": "Florence",
+          "slug": "florence"
+        }
+      ]
+    },
+    {
+      "name": "Iceland",
+      "slug": "iceland",
+      "children": [
+        {
+          "name": "Reykjavik",
+          "slug": "reykjavik"
+        }
+      ]
+    },
+    {
+      "name": "Japan",
+      "slug": "japan",
+      "children": [
+        {
+          "name": "Kyoto",
+          "slug": "kyoto"
+        }
+      ]
+    }
+  ],
+  "tours": [
+    {
+      "slug": "lisbon-old-town-walk",
+      "title": "Lisbon Old Town Walking Tour",
+      "excerpt": "Three hours through Alfama's lanes, viewpoints and tiled facades.",
+      "content": "<!-- wp:paragraph -->\n<p>Wander the oldest district of Lisbon with a local guide. Alfama survived the 1755 earthquake, so its lanes still follow a medieval street plan of stairways, tiny squares and tiled facades.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>We take the gentle way up to two miradouros with sweeping river views, stop for a pastel de nata, and finish near the cathedral in time for lunch.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Miradouro de Santa Luzia and Portas do Sol viewpoints</li><!-- /wp:list-item --><!-- wp:list-item --><li>Hidden staircases and azulejo-tiled houses</li><!-- /wp:list-item --><!-- wp:list-item --><li>Pastel de nata tasting included</li><!-- /wp:list-item --><!-- wp:list-item --><li>Small group, no more than 14 travellers</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 35,
+      "duration_days": 1,
+      "meeting_point": "Praça do Comércio, under the arch",
+      "max_per_booking": 8,
+      "destinations": [
+        "lisbon"
+      ],
+      "departures": [
+        {
+          "offset_days": 2,
+          "time": "09:30",
+          "capacity": 12
+        },
+        {
+          "offset_days": 5,
+          "time": "09:30",
+          "capacity": 12
+        },
+        {
+          "offset_days": 9,
+          "time": "15:00",
+          "capacity": 12
+        }
+      ],
+      "image": {
+        "file": "images/lisbon-old-town-walk.jpg",
+        "alt": "Rooftops of the Alfama district in Lisbon with church domes and the Tagus river",
+        "credit": "Photo: Miguel Vieira, CC BY 2.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "porto-wine-cellars",
+      "title": "Porto Wine Cellars & Ribeira",
+      "excerpt": "Port wine tasting in Gaia and a sunset walk along the Douro.",
+      "content": "<!-- wp:paragraph -->\n<p>Cross the Luís I bridge to Vila Nova de Gaia, where port wine has aged in riverside lodges for centuries. Visit two historic cellars, from a family producer to a grand house, and learn how tawny, ruby and white ports are made.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Back on the Porto side we stroll the Ribeira quay as the sun sets over the rabelo boats.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Two port lodges with guided cellar visits</li><!-- /wp:list-item --><!-- wp:list-item --><li>Tasting of five ports, with cheese pairing</li><!-- /wp:list-item --><!-- wp:list-item --><li>Sunset walk along the Ribeira quay</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 59,
+      "duration_days": 1,
+      "meeting_point": "Luís I Bridge, lower deck (Porto side)",
+      "max_per_booking": 6,
+      "destinations": [
+        "porto"
+      ],
+      "departures": [
+        {
+          "offset_days": 3,
+          "time": "16:00",
+          "capacity": 6
+        },
+        {
+          "offset_days": 10,
+          "time": "16:00",
+          "capacity": 10
+        }
+      ],
+      "image": {
+        "file": "images/porto-wine-cellars.jpg",
+        "alt": "Traditional rabelo boats on the Douro river in front of Porto's Ribeira district",
+        "credit": "Photo: Jakub Hałun, CC BY 4.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "douro-valley-3-day",
+      "title": "Douro Valley 3-Day Escape",
+      "excerpt": "Vineyards, river cruise and two nights in a quinta.",
+      "content": "<!-- wp:paragraph -->\n<p>A slow journey up the Douro, the world's oldest demarcated wine region. Travel by train along the river to Pinhão, cruise between terraced hillsides, and spend two nights at a family-run quinta among the vines.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Days are unhurried: a vineyard walk with the winemaker, a long lunch, and time to swim or read by the pool.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Scenic train ride from Porto São Bento</li><!-- /wp:list-item --><!-- wp:list-item --><li>One-hour river cruise from Pinhão</li><!-- /wp:list-item --><!-- wp:list-item --><li>Two nights at a quinta with breakfast and one dinner</li><!-- /wp:list-item --><!-- wp:list-item --><li>Wine tasting with the estate's winemaker</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 420,
+      "duration_days": 3,
+      "meeting_point": "Porto São Bento station",
+      "max_per_booking": 4,
+      "destinations": [
+        "porto",
+        "portugal"
+      ],
+      "departures": [
+        {
+          "offset_days": 14,
+          "time": "08:00",
+          "capacity": 8
+        },
+        {
+          "offset_days": 28,
+          "time": "08:00",
+          "capacity": 8
+        }
+      ],
+      "image": {
+        "file": "images/douro-valley-3-day.jpg",
+        "alt": "Terraced vineyards and a white quinta in the Douro Valley",
+        "credit": "Photo: mat's eye, CC BY 2.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "rome-colosseum-forum",
+      "title": "Colosseum & Roman Forum Skip-the-Line",
+      "excerpt": "Ancient Rome with an archaeologist guide.",
+      "content": "<!-- wp:paragraph -->\n<p>Skip the ticket queues and explore ancient Rome with an archaeologist. Start on the Colosseum's arena floor, where gladiators once entered, then walk the Via Sacra through the Roman Forum.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>We finish on Palatine Hill among the ruins of the imperial palaces, with views over the Circus Maximus.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Reserved entry to the Colosseum, arena floor included</li><!-- /wp:list-item --><!-- wp:list-item --><li>Roman Forum and Palatine Hill</li><!-- /wp:list-item --><!-- wp:list-item --><li>Guided by a qualified archaeologist</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 69,
+      "duration_days": 1,
+      "meeting_point": "Colosseo metro station exit",
+      "max_per_booking": 10,
+      "destinations": [
+        "rome"
+      ],
+      "departures": [
+        {
+          "offset_days": 1,
+          "time": "10:00",
+          "capacity": 20
+        },
+        {
+          "offset_days": 4,
+          "time": "10:00",
+          "capacity": 20
+        },
+        {
+          "offset_days": 7,
+          "time": "14:00",
+          "capacity": 20
+        }
+      ],
+      "image": {
+        "file": "images/rome-colosseum-forum.jpg",
+        "alt": "Exterior of the Colosseum in Rome under a blue sky",
+        "credit": "Photo: Nicholas Hartmann, CC BY-SA 4.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "rome-food-trastevere",
+      "title": "Trastevere Food Tour by Night",
+      "excerpt": "Supplì, cacio e pepe and gelato in Rome's liveliest quarter.",
+      "content": "<!-- wp:paragraph -->\n<p>Trastevere comes alive at night. Join a Roman foodie for eight tastings across family trattorias, bakeries and a wine bar, from crispy supplì to a proper cacio e pepe.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Come hungry: the tastings add up to a full dinner, and we end with gelato in Piazza di Santa Maria.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Eight tastings, enough for dinner</li><!-- /wp:list-item --><!-- wp:list-item --><li>Wine and craft beer pairings</li><!-- /wp:list-item --><!-- wp:list-item --><li>Vegetarian options on request (add a note when booking)</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 85,
+      "duration_days": 1,
+      "meeting_point": "Piazza di Santa Maria in Trastevere fountain",
+      "max_per_booking": 6,
+      "destinations": [
+        "rome"
+      ],
+      "departures": [
+        {
+          "offset_days": 2,
+          "time": "19:00",
+          "capacity": 4
+        },
+        {
+          "offset_days": 6,
+          "time": "19:00",
+          "capacity": 12
+        }
+      ],
+      "image": {
+        "file": "images/rome-food-trastevere.jpg",
+        "alt": "Outdoor café tables and scooters on a street in Trastevere, Rome",
+        "credit": "Photo: Jorge Franganillo, CC BY 2.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "florence-uffizi",
+      "title": "Uffizi Gallery Masterpieces",
+      "excerpt": "Botticelli, Leonardo and Michelangelo in two hours.",
+      "content": "<!-- wp:paragraph -->\n<p>A focused two-hour visit to the Uffizi with an art historian. Skip the line and head straight for the rooms that matter: Botticelli's Birth of Venus, Leonardo's Annunciation and Michelangelo's Doni Tondo.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Along the way you will learn how the Medici turned a government office into one of the world's great museums.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Reserved entry, no ticket queue</li><!-- /wp:list-item --><!-- wp:list-item --><li>Botticelli, Leonardo, Michelangelo and Caravaggio</li><!-- /wp:list-item --><!-- wp:list-item --><li>Guided by an art historian</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 55,
+      "duration_days": 1,
+      "meeting_point": "Piazzale degli Uffizi, column 4",
+      "max_per_booking": 8,
+      "destinations": [
+        "florence"
+      ],
+      "departures": [
+        {
+          "offset_days": 3,
+          "time": "09:00",
+          "capacity": 15
+        },
+        {
+          "offset_days": 12,
+          "time": "09:00",
+          "capacity": 15
+        }
+      ],
+      "image": {
+        "file": "images/florence-uffizi.jpg",
+        "alt": "The Uffizi Gallery buildings seen across the Arno river in Florence",
+        "credit": "Photo: Ingo Mehling, CC BY-SA 4.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "iceland-golden-circle",
+      "title": "Golden Circle Day Trip",
+      "excerpt": "Þingvellir, Geysir and Gullfoss in one day.",
+      "content": "<!-- wp:paragraph -->\n<p>The classic Icelandic loop in one comfortable day. Walk between the North American and Eurasian plates at Þingvellir, watch Strokkur erupt every few minutes, and feel the spray of the two-tier Gullfoss waterfall.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Our small minibus means shorter stops in the car park and more time at each sight.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Þingvellir National Park (UNESCO)</li><!-- /wp:list-item --><!-- wp:list-item --><li>Geysir geothermal area with Strokkur</li><!-- /wp:list-item --><!-- wp:list-item --><li>Gullfoss waterfall</li><!-- /wp:list-item --><!-- wp:list-item --><li>Hotel pick-up in central Reykjavik</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 110,
+      "duration_days": 1,
+      "meeting_point": "Hallgrímskirkja bus stop",
+      "max_per_booking": 10,
+      "destinations": [
+        "reykjavik"
+      ],
+      "departures": [
+        {
+          "offset_days": 1,
+          "time": "08:30",
+          "capacity": 16
+        },
+        {
+          "offset_days": 8,
+          "time": "08:30",
+          "capacity": 16
+        }
+      ],
+      "image": {
+        "file": "images/iceland-golden-circle.jpg",
+        "alt": "The Strokkur geyser erupting in Iceland's Haukadalur valley",
+        "credit": "Photo: Holger Uwe Schmitt, CC BY-SA 4.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "iceland-northern-lights",
+      "title": "Northern Lights Hunt",
+      "excerpt": "Evening chase for the aurora away from city lights.",
+      "content": "<!-- wp:paragraph -->\n<p>We follow the aurora and cloud forecasts to the darkest skies within reach of Reykjavik. Your guide is also a photographer and helps you set up your camera or phone.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Hot chocolate and Icelandic pastries are included. The aurora is a natural phenomenon, so if we do not see it you can join another night for free.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Forecast-led route away from city lights</li><!-- /wp:list-item --><!-- wp:list-item --><li>Photography tips from your guide</li><!-- /wp:list-item --><!-- wp:list-item --><li>Hot chocolate included</li><!-- /wp:list-item --><!-- wp:list-item --><li>Free re-try if the aurora does not appear</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 95,
+      "duration_days": 1,
+      "meeting_point": "Harpa concert hall, main entrance",
+      "max_per_booking": 6,
+      "destinations": [
+        "reykjavik"
+      ],
+      "departures": [
+        {
+          "offset_days": 2,
+          "time": "21:00",
+          "capacity": 3
+        },
+        {
+          "offset_days": 5,
+          "time": "21:00",
+          "capacity": 14
+        }
+      ],
+      "image": {
+        "file": "images/iceland-northern-lights.jpg",
+        "alt": "Green northern lights over a white church in Iceland",
+        "credit": "Photo: AstroAnthony, CC BY 4.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "kyoto-temples-tea",
+      "title": "Kyoto Golden Pavilion & Tea Ceremony",
+      "excerpt": "Kinkaku-ji, a Zen rock garden and a private tea ceremony.",
+      "content": "<!-- wp:paragraph -->\n<p>Begin at Kinkaku-ji, the Golden Pavilion, as the gates open and before the crowds arrive. Walk on to Ryōan-ji, home of Japan's most famous rock garden, and take a quiet moment on its wooden veranda.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>We finish with a private tea ceremony in a traditional tea house, where a tea master explains each step of the ritual.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Kinkaku-ji at opening time</li><!-- /wp:list-item --><!-- wp:list-item --><li>Ryōan-ji Zen rock garden</li><!-- /wp:list-item --><!-- wp:list-item --><li>Private tea ceremony with matcha and wagashi sweets</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 130,
+      "duration_days": 1,
+      "meeting_point": "Kinkakuji-michi bus stop",
+      "max_per_booking": 5,
+      "destinations": [
+        "kyoto"
+      ],
+      "departures": [
+        {
+          "offset_days": 6,
+          "time": "06:30",
+          "capacity": 10
+        },
+        {
+          "offset_days": 20,
+          "time": "06:30",
+          "capacity": 10
+        }
+      ],
+      "image": {
+        "file": "images/kyoto-temples-tea.jpg",
+        "alt": "Kinkaku-ji, the Golden Pavilion, reflected in its pond in Kyoto",
+        "credit": "Photo: Anagoria, CC BY-SA 4.0, via Wikimedia Commons"
+      }
+    },
+    {
+      "slug": "kyoto-arashiyama-bike",
+      "title": "Arashiyama Bamboo & Bike Tour",
+      "excerpt": "Cycle through bamboo groves and riverside temples.",
+      "content": "<!-- wp:paragraph -->\n<p>An easy half-day ride on comfortable city bikes through Arashiyama's bamboo grove and the quiet lanes of Sagano, with stops at riverside temples most visitors never reach.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>The route is flat and suitable for occasional cyclists. Helmets are provided.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">Highlights</h3>\n<!-- /wp:heading -->\n<!-- wp:list -->\n<ul class=\"wp-block-list\"><!-- wp:list-item --><li>Arashiyama bamboo grove early in the day</li><!-- /wp:list-item --><!-- wp:list-item --><li>Tenryū-ji gardens and the Togetsukyō bridge</li><!-- /wp:list-item --><!-- wp:list-item --><li>Bike and helmet included</li><!-- /wp:list-item --></ul>\n<!-- /wp:list -->",
+      "price": 75,
+      "duration_days": 1,
+      "meeting_point": "Saga-Arashiyama station, south exit",
+      "max_per_booking": 6,
+      "destinations": [
+        "kyoto"
+      ],
+      "departures": [
+        {
+          "offset_days": 4,
+          "time": "09:00",
+          "capacity": 8
+        },
+        {
+          "offset_days": 11,
+          "time": "09:00",
+          "capacity": 8
+        }
+      ],
+      "image": {
+        "file": "images/kyoto-arashiyama-bike.jpg",
+        "alt": "Path through the tall bamboo grove of Arashiyama in Kyoto",
+        "credit": "Photo: dconvertini, CC BY-SA 2.0, via Wikimedia Commons"
+      }
+    }
+  ],
+  "bookings": [
+    {
+      "key": "0b7c1d2e-3f40-4a51-8b62-7c83d94ea5f6",
+      "tour": "lisbon-old-town-walk",
+      "departure": 0,
+      "seats": 2,
+      "name": "Ana Ribeiro",
+      "email": "ana.ribeiro@example.com",
+      "phone": "+351 912 000 001",
+      "status": "confirmed"
+    },
+    {
+      "key": "1c8d2e3f-4051-4b62-9c73-8d94ea5fb607",
+      "tour": "lisbon-old-town-walk",
+      "departure": 0,
+      "seats": 3,
+      "name": "Tom Becker",
+      "email": "tom.becker@example.com",
+      "status": "pending",
+      "notes": "One vegetarian."
+    },
+    {
+      "key": "2d9e3f40-5162-4c73-ad84-9ea5fb60c718",
+      "tour": "porto-wine-cellars",
+      "departure": 0,
+      "seats": 5,
+      "name": "Mia Chen",
+      "email": "mia.chen@example.com",
+      "status": "confirmed",
+      "notes": "Nearly sold out demo: 1 seat left."
+    },
+    {
+      "key": "3eaf4051-6273-4d84-be95-afb60c71d829",
+      "tour": "rome-food-trastevere",
+      "departure": 0,
+      "seats": 4,
+      "name": "Luca Moretti",
+      "email": "luca.moretti@example.com",
+      "status": "confirmed",
+      "notes": "Sold out demo."
+    },
+    {
+      "key": "4fb05162-7384-4e95-8fa6-b0c71d82e93a",
+      "tour": "iceland-northern-lights",
+      "departure": 0,
+      "seats": 2,
+      "name": "Sara Jónsdóttir",
+      "email": "sara.j@example.com",
+      "status": "pending"
+    },
+    {
+      "key": "50c16273-8495-4fa6-90b7-c1d82e93fa4b",
+      "tour": "rome-colosseum-forum",
+      "departure": 1,
+      "seats": 2,
+      "name": "James O'Neill",
+      "email": "james.oneill@example.com",
+      "status": "cancelled",
+      "notes": "Cancelled demo: seats were released."
+    },
+    {
+      "key": "61d27384-95a6-40b7-a1c8-d2e93fa40b5c",
+      "tour": "kyoto-temples-tea",
+      "departure": 0,
+      "seats": 4,
+      "name": "Yuki Tanaka",
+      "email": "yuki.tanaka@example.com",
+      "phone": "+81 90 0000 0000",
+      "status": "pending"
+    }
+  ]
+}

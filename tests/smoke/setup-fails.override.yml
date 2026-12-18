@@ -1,0 +1,5 @@
+# Used only by tests/smoke/fresh-start.sh to prove that ./bin/up.sh propagates a
+# provisioning failure (exit code + diagnostics) instead of reporting success.
+services:
+  setup:
+    entrypoint: ["bash", "-c", "echo '[setup] simulated provisioning failure' >&2; exit 7"]
