@@ -5,18 +5,22 @@
  * Tables are explicitly InnoDB: bookings depend on transactions and row locks.
  * Later tasks add columns by bumping VERSION; dbDelta() applies the difference.
  *
+ * 1.1.0 (Task 1): adds wptb_tour_lookup (indexed tour prices for search) and fills it
+ * from post meta; rebuild() is idempotent, so re-running an upgrade is harmless.
+ *
  * @package TourBooking
  */
 
 namespace TourBooking\Install;
 
 use TourBooking\Support\Db;
+use TourBooking\Tours\TourLookup;
 
 defined( 'ABSPATH' ) || exit;
 
 final class Schema {
 
-	public const VERSION        = '1.0.0';
+	public const VERSION        = '1.1.0';
 	public const OPTION         = 'wptb_db_version';
 	public const CHECK_CAPACITY = 'wptb_seats_within_capacity';
 
@@ -31,6 +35,7 @@ final class Schema {
 
 		dbDelta( self::table_sql() );
 		self::ensure_capacity_check();
+		( new TourLookup() )->rebuild();
 
 		update_option( self::OPTION, self::VERSION, true );
 	}
@@ -40,6 +45,7 @@ final class Schema {
 		$collate    = Db::wpdb()->get_charset_collate();
 		$departures = Db::table( 'departures' );
 		$bookings   = Db::table( 'bookings' );
+		$lookup     = TourLookup::table();
 
 		// dbDelta format rules: one column per line, two spaces after PRIMARY KEY, KEY not INDEX.
 		return array(
@@ -85,6 +91,12 @@ final class Schema {
   KEY user_id (user_id),
   KEY customer_email (customer_email)
 ) ENGINE=InnoDB {$collate};",
+			"CREATE TABLE {$lookup} (
+  tour_id bigint(20) unsigned NOT NULL,
+  price decimal(10,2) NOT NULL,
+  PRIMARY KEY  (tour_id),
+  KEY price (price)
+) ENGINE=InnoDB {$collate};",
 		);
 	}
 
@@ -122,6 +134,8 @@ final class Schema {
 	public static function drop(): void {
 		Db::execute( 'DROP TABLE IF EXISTS ' . Db::table( 'bookings' ) );
 		Db::execute( 'DROP TABLE IF EXISTS ' . Db::table( 'departures' ) );
+		Db::execute( 'DROP TABLE IF EXISTS ' . TourLookup::table() );
+		delete_option( TourLookup::REBUILD_FLAG );
 		delete_option( self::OPTION );
 	}
 }

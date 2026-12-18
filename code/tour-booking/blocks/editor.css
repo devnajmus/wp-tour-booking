@@ -1,0 +1,5 @@
+/* Block editor only: the previews are server-rendered and inert (links do nothing). */
+.wp-block-tour-booking-tours .wptb-tour-card:hover { transform: none; }
+.wptb-block-notices { display: grid; gap: 8px; margin-bottom: 12px; }
+.wptb-block-notices .components-notice { margin: 0; }
+.wptb-block-loading { display: flex; align-items: center; gap: 8px; padding: 24px; justify-content: center; }

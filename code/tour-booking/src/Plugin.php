@@ -12,6 +12,7 @@ use TourBooking\Admin\TourDetailsMetaBox;
 use TourBooking\Bookings\BookingRepository;
 use TourBooking\Bookings\BookingService;
 use TourBooking\Bookings\Reconciler;
+use TourBooking\Frontend\Blocks;
 use TourBooking\Frontend\BookingFormHandler;
 use TourBooking\Frontend\TemplateLoader;
 use TourBooking\Frontend\TourCatalog;
@@ -23,7 +24,9 @@ use TourBooking\Support\SystemClock;
 use TourBooking\Support\Transaction;
 use TourBooking\Tours\DepartureRepository;
 use TourBooking\Tours\DepartureRules;
+use TourBooking\Tours\TourLookup;
 use TourBooking\Tours\TourPostType;
+use TourBooking\Tours\TourSearch;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -36,6 +39,8 @@ final class Plugin {
 	private BookingRepository $booking_repository;
 	private DepartureRules $rules;
 	private BookingService $bookings;
+	private TourSearch $search;
+	private TourLookup $lookup;
 
 	public static function instance(): self {
 		return self::$instance ??= new self();
@@ -46,6 +51,8 @@ final class Plugin {
 		$this->booking_repository = new BookingRepository();
 		$this->rules              = new DepartureRules( new SystemClock() );
 		$this->bookings           = new BookingService( $this->booking_repository, $this->departures, $this->rules, new Transaction() );
+		$this->lookup             = new TourLookup();
+		$this->search             = new TourSearch( $this->departures, $this->rules, $this->lookup );
 	}
 
 	public function boot(): void {
@@ -59,12 +66,17 @@ final class Plugin {
 		if ( get_option( Schema::OPTION ) !== Schema::VERSION ) {
 			Schema::install();
 			Activator::grant_capabilities();
+			TourLookup::schedule();
 		}
 
 		( new TourPostType() )->register_hooks();
+		$this->search->register_hooks();
+		$this->lookup->register_hooks();
 		( new Mailer( $this->departures ) )->register_hooks();
 		( new TourContent( $this->departures, $this->rules, $this->bookings ) )->register_hooks();
-		( new TourCatalog( $this->departures, $this->rules ) )->register_hooks();
+		$catalog = new TourCatalog( $this->departures, $this->rules, $this->search );
+		$catalog->register_hooks();
+		( new Blocks( $catalog, $this->search, $this->rules ) )->register_hooks();
 		( new TemplateLoader() )->register_hooks();
 		( new BookingFormHandler( $this->bookings ) )->register_hooks();
 
@@ -88,6 +100,14 @@ final class Plugin {
 
 	public function booking_repository(): BookingRepository {
 		return $this->booking_repository;
+	}
+
+	public function lookup(): TourLookup {
+		return $this->lookup;
+	}
+
+	public function search(): TourSearch {
+		return $this->search;
 	}
 
 	public function rules(): DepartureRules {

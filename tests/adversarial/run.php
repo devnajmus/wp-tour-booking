@@ -256,6 +256,49 @@ try {
 	check( 'requests beyond the limit are refused', array( 'booked', 'booked', 'booked', 'rate_limited', 'rate_limited' ) === $outcomes, implode( ',', $outcomes ) );
 	update_option( 'wptb_rate_limit', 0 );
 
+	// I. Tour search over HTTP ------------------------------------------------------------
+	echo "\nI. tour search: hostile parameters and live availability\n";
+	$archive = (string) wp_parse_url( get_post_type_archive_link( TourPostType::POST_TYPE ), PHP_URL_PATH );
+	$fetch   = static function ( array $params ) use ( $archive ): array {
+		global $base, $host;
+		$ch = curl_init( $base . $archive . '?' . http_build_query( $params ) );
+		curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => array( 'Host: ' . $host ), CURLOPT_TIMEOUT => 30 ) );
+		$body = (string) curl_exec( $ch );
+		$code = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+		curl_close( $ch );
+		return array( $code, $body );
+	};
+	$payload = '"><svg onload=alert(1)>';
+	$hostile = array(
+		'xss everywhere'    => array( 'tour_dest' => $payload, 'tour_from' => $payload, 'tour_to' => $payload, 'tour_min' => $payload, 'tour_max' => $payload, 'tour_sort' => $payload ),
+		'arrays'            => array( 'tour_dest' => array( 'a', 'b' ), 'tour_from' => array( '2030-01-01' ), 'tour_min' => array( 1 ) ),
+		'sql in every field' => array( 'tour_dest' => "x' OR '1'='1", 'tour_from' => "2030-01-01' OR 1=1 -- ", 'tour_max' => '1 OR 1=1', 'tour_sort' => 'price_asc; DROP TABLE x' ),
+		'absurd values'     => array( 'tour_from' => '9999-99-99', 'tour_to' => '0000-00-00', 'tour_min' => '-5', 'tour_max' => '1e308', 'paged' => '999999' ),
+		'huge input'        => array( 'tour_dest' => str_repeat( 'a', 3000 ), 'tour_min' => str_repeat( '9', 3000 ) ), // Under Apache's 8 KB request line, so PHP sees it.
+	);
+	foreach ( $hostile as $name => $params ) {
+		[ $code, $body ] = $fetch( $params );
+		$clean = ! str_contains( $body, '<svg onload' ) && ! preg_match( '/(Fatal error|Warning:|Notice:|Deprecated:|database error)/i', $body );
+		check( "{$name}: answered without errors or reflected markup", in_array( $code, array( 200, 404 ), true ) && $clean, "HTTP {$code}" );
+	}
+
+	// A search for one day sees the tour, a concurrent sell-out removes it, a cancellation brings it back.
+	$search_day = ( new DateTimeImmutable( 'now', wp_timezone() ) )->modify( '+45 days' )->format( 'Y-m-d' );
+	$search_dep = $departures->create( $tour_id, $search_day, '11:00:00', 3 );
+	$title      = get_the_title( $tour_id );
+	$window     = array( 'tour_from' => $search_day, 'tour_to' => $search_day, 'tour_max' => '10' );
+	[ , $body ] = $fetch( $window );
+	check( 'tour with seats is found for its date', str_contains( $body, esc_html( $title ) ) );
+	$responses = post_parallel( array_map( static fn() => form( $search_dep ), range( 1, 10 ) ) );
+	check( '10 concurrent bookings fill exactly 3 seats', 3 === $seats( $search_dep ), fmt( outcome_counts( $responses ) ) );
+	[ , $body ] = $fetch( $window );
+	check( 'sold-out tour disappears from the same search immediately', ! str_contains( $body, esc_html( $title ) ) );
+	$booking_id = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . Db::table( 'bookings' ) . " WHERE departure_id = %d AND status IN ('pending','confirmed') ORDER BY id LIMIT 1", $search_dep ) );
+	$plugin->bookings()->cancel( $booking_id );
+	[ , $body ] = $fetch( $window );
+	check( 'a cancellation puts it back in the results', str_contains( $body, esc_html( $title ) ) );
+	check( 'search cards link to the searched departure', str_contains( $body, 'wptb_departure=' . $search_dep ) );
+
 	// H. Global invariant -----------------------------------------------------------------
 	echo "\nH. inventory invariant after all attacks\n";
 	$drift = ( new \TourBooking\Bookings\Reconciler() )->drift();

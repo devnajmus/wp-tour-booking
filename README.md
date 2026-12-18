@@ -1,16 +1,16 @@
 # Tour Booking — WordPress plugin
 
-A custom WordPress plugin for a tour company: tours with scheduled departures, a public booking form and an admin workflow. It is built incrementally over four tasks; this README covers **Task 0 (Foundation)**.
+A custom WordPress plugin for a tour company: tours with scheduled departures, a public booking form and an admin workflow. It is built incrementally over four tasks; this README covers **Task 0 (Foundation)** and **Task 1 (Search and blocks)**.
 
 - **How to run:** [RUN.md](RUN.md). In short: `./bin/up.sh`, then http://localhost:8080.
 - **Plugin code:** [`code/tour-booking/`](code/tour-booking)
-- **Tests:** [`tests/`](tests). PHPUnit integration (95 tests), an adversarial HTTP/concurrency suite (27 checks) and a fresh-start smoke test (25 checks).
+- **Tests:** [`tests/`](tests). PHPUnit integration (165 tests), an adversarial HTTP/concurrency suite (37 checks), a fresh-start smoke test (40 checks, in an isolated compose project) and a query benchmark with EXPLAIN plans ([`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)).
 - **Seed data:** [`fixtures/tours.json`](fixtures/tours.json) plus photos in [`fixtures/images/`](fixtures/images), loaded by `wp tour-booking seed`.
 
 | Task | Status |
 |---|---|
-| 0 — Foundation: list tours, take bookings | **Done** (this commit, tag `task-0`) |
-| 1 — Search by destination/date/price + Gutenberg block | Not started |
+| 0 — Foundation: list tours, take bookings | **Done** (tag `task-0`) |
+| 1 — Search by destination/date/price + Gutenberg block | **Done** (this commit, tag `task-1`) |
 | 2 — WooCommerce payment + "My bookings" | Not started |
 | 3 — Supplier availability sync (mock supplier API) | Not started |
 
@@ -33,6 +33,28 @@ A custom WordPress plugin for a tour company: tours with scheduled departures, a
 - `./bin/up.sh`: one command, idempotent provisioning, seeded demo data.
 - `wp tour-booking seed [--reset]` and `wp tour-booking reconcile [--fix]`.
 
+## 1a. What Task 1 delivers
+
+**Visitors**
+- A search form on the tours archive, on destination pages and wherever an editor places the *Tour search* block. Fields: destination (*Anywhere*, a country or a city; a country includes its cities), departure dates (from / to) and price per person (min / max), plus an optional *Sort by price*.
+- Results stay on `/tours/` with readable URLs, for example `/tours/?tour_dest=portugal&tour_max=100`. A search can be bookmarked, shared and paged. The count line says "2 tours match your search" next to a *Clear search* link.
+- **Availability is exact.** With dates, a tour is listed only if **one** of its departures is inside the window **and** scheduled **and** has a seat **and** has not started yet (site timezone). Its card shows those dates ("Dates in your search") and links to the tour with the first matching date already selected.
+- Mistakes are explained, not silently ignored: an unknown destination, an invalid date or price, reversed ranges (swapped automatically) and dates in the past each show a short notice.
+- Filtered result pages are `noindex, follow`, so search engines don't index every combination.
+
+**Editors** (block editor, *Widgets* category, search "tour")
+- **Tours block**: tour cards anywhere on the site.
+  - *Which tours*: destination; departure dates (*any upcoming date*, *departing within the next N days* or *between two dates*); *only tours with seats available*; price range.
+  - *Layout*: number of tours (1–24), columns (1–4), order (default or price), heading level for tour titles, and an optional *View all matching tours* link to the archive with the same search.
+  - The editor preview is the real server output. Inline warnings explain settings that would show nothing: a deleted destination, an empty or reversed date range, dates in the past, an invalid or reversed price range.
+- **Tour search block**: the same form as the archive. It can hide the date or price fields, show the sort, use a bar or stacked layout, and set its own button text.
+- Both blocks are **dynamic** (rendered on the server). A sold-out tour disappears from a block without re-saving the page, and *next N days* always counts from today.
+- The `[tour_booking_tours]` shortcode from Task 0 still works unchanged. The demo home page now uses both blocks: a search bar, popular tours and *Departing in the next 7 days*.
+
+**Operations**
+- `wp tour-booking reconcile [--fix]` also checks the price lookup table (§5a).
+- `./bin/benchmark.sh` re-measures the search queries and rewrites `tests/perf/RESULTS.md`.
+
 ## 2. Architecture
 
 ```
@@ -43,20 +65,26 @@ code/tour-booking/
 │   ├── Plugin.php              composition root: builds services once, registers hooks
 │   ├── Install/                Schema (dbDelta, InnoDB, CHECK constraint, versioning), Activator (caps)
 │   ├── Support/                Clock (site timezone), Transaction, Db (throwing $wpdb wrapper), Format
-│   ├── Tours/                  TourPostType (CPT, taxonomy, typed meta), Departure, DepartureRepository, DepartureRules
+│   ├── Tours/                  TourPostType (CPT, taxonomy, typed meta), Departure, DepartureRepository, DepartureRules,
+│   │                           SearchCriteria (validated search input), TourSearch (WP_Query clauses), TourLookup (price table)
 │   ├── Bookings/               BookingService (the only place seats move), BookingRepository, BookingStatus,
 │   │                           BookingRequest (validation), Reconciler, exceptions/results
 │   ├── Admin/                  TourDetailsMetaBox, BookingsPage + BookingsListTable
-│   ├── Frontend/               TourContent (tour page via the_content), TourCatalog (cards, archives, shortcode),
-│   │                           TemplateLoader (block/classic templates), BookingFormHandler (admin-post, PRG), Templates
+│   ├── Frontend/               TourContent (tour page via the_content), TourCatalog (cards, archives, search form, shortcode),
+│   │                           Blocks (Tours + Tour search), TemplateLoader (block/classic templates),
+│   │                           BookingFormHandler (admin-post, PRG), Templates
 │   ├── Notifications/Mailer.php
 │   └── Cli/                    Commands, Seeder
+├── blocks/                     tours/ and tour-search/: block.json + editor script (plain wp.* globals, no build step)
 ├── templates/                  theme-overridable: {theme}/tour-booking/<name>.php (tour-details, booking-form,
-│                               tour-list, tour-archive, classic-archive)
-└── assets/                     scoped CSS + a dependency-free form script (seat limits, price summary)
+│                               tour-list, tour-archive, tour-search, classic-archive)
+└── assets/                     scoped CSS + dependency-free scripts (booking form; search form date pairing)
 
 docker/demo/site.php            DEMO ONLY, not part of the plugin: brand, home page, menu, footer, hero button styles
+tests/perf/benchmark.php        search benchmark (separate database), writes tests/perf/RESULTS.md
 ```
+
+**Search reuses the listing.** The archive, the Tours block and the search form all go through one `TourSearch` (a `SearchCriteria` applied to a `WP_Query`) and one `TourCatalog` renderer, so the same input gives the same tours everywhere. Availability SQL lives in `DepartureRepository`, next to the booking rules it shares.
 
 **Layering:**
 - **Repositories** own all SQL, always through `$wpdb->prepare`.
@@ -73,9 +101,10 @@ There are no runtime Composer dependencies; the plugin has its own PSR-4 autoloa
 | Tour | CPT `wptb_tour` + meta `_wptb_price` (per person), `_wptb_duration_days`, `_wptb_meeting_point`, `_wptb_max_per_booking` | Tours are content: editor, revisions, REST, SEO and archives come for free. |
 | Destination | Hierarchical taxonomy `wptb_destination` (Country › City) | Indexed term tables, ready for the Task 1 destination filter. |
 | Departure | Table `wp_wptb_departures`: `tour_id, start_date, start_time, capacity, seats_reserved, status` | Date-range queries, an atomic seat counter, row locks. UNIQUE `(tour_id, start_date, start_time)`. CHECK `seats_reserved <= capacity`. |
+| Tour price lookup (Task 1) | Table `wp_wptb_tour_lookup`: `tour_id` (PK), `price DECIMAL(10,2)`, index on `price` | Derived from `_wptb_price` for fast price filters and sorting; post meta stays the source of truth (§5a). |
 | Booking | Table `wp_wptb_bookings`: `booking_ref` (UNIQUE), `idempotency_key` (UNIQUE), `request_hash`, departure/tour/user ids, customer fields, `seats`, price **snapshot** (`unit_price`, `total`, `currency`), `status`, timestamps | Transactional data with personal details, kept out of `wp_posts` (the same reasoning as WooCommerce's order tables). |
 
-Both tables are explicitly **InnoDB**. Schema changes go through a version option plus `dbDelta`, so later tasks can add columns such as `order_id` and `supplier_ref` cleanly.
+All tables are explicitly **InnoDB**. Schema changes go through a version option plus `dbDelta`, so later tasks can add columns such as `order_id` and `supplier_ref` cleanly.
 
 ## 4. Booking integrity guarantees
 
@@ -130,6 +159,53 @@ If 0 rows are affected, the departure is sold out or closed. This statement is t
 - Dates are displayed with `wp_date()`. Audit timestamps are stored in UTC.
 - The demo site deliberately uses `Europe/London` (configurable with `WP_TIMEZONE`), not UTC.
 
+## 5a. Search: accuracy and performance (Task 1)
+
+**One departure must satisfy the whole date search.**
+- A date search is one `EXISTS` over the departures table. The **same row** must be inside the window, `scheduled`, have `seats_reserved < capacity` and start after the site-local cutoff. These are the rule and the PHP-computed cutoff that booking uses (§4–§5).
+- So a tour with a sold-out departure inside the window and an open one outside it is **not** listed, and neither is a departure that started this morning.
+- Search reads the live seat counter. Booking the last seat removes the tour from date results on the next request, and a cancellation brings it back (PHPUnit and the adversarial suite both check this).
+- Destination (with child destinations), price, dates and sort combine into **one SQL query**. WordPress paginates and counts it, and a tour in two matching destinations is counted once.
+- "Only tours with seats available" without dates means: at least one open, future departure.
+
+**Price: benchmark first, then a lookup table.**
+- As agreed, price filtering was measured before any table was added. `tests/perf/benchmark.php` generates N tours in a **separate database** with realistic surroundings: 3N other posts, 7 meta rows per tour plus attachment meta, and 12 departures per tour, some sold out or cancelled.
+- WordPress itself builds each query (nothing runs on the dev site). The benchmark then compares a `meta_query` on `_wptb_price` with a join to an indexed lookup table, checks that both return the same tours, and records EXPLAIN plans.
+- Medians over 15 runs, archive query (with total count), MariaDB 11.4 in Docker on a laptop:
+
+| Query (median ms, `meta_query` → lookup) | 1,000 tours | 10,000 tours | 50,000 tours |
+|---|---|---|---|
+| A. Archive: price 50–150 | 2.8 → 1.1 | 22.0 → 2.7 | 114.6 → 12.6 |
+| C. Archive: price + Portugal + next 30 days | 4.3 → 1.2 | 70.5 → 4.6 | 682.7 → 21.5 |
+| D. Block: 12 cheapest tours, no filter | 6.2 → 0.38 | 61.6 → 0.42 | 316.4 → 0.44 |
+| E. Archive: all filters + price sort | 4.6 → 1.2 | 67.8 → 4.6 | 637.5 → 22.3 |
+
+  Both variants returned identical tours in every scenario. The query the plugin ships was measured separately and matches the lookup column (50,000 tours: C 21.7 ms, E 21.5 ms, D block 0.44 ms). The one slower shipped case is the archive sorted by price with **no** filter (129 ms at 50,000 tours, `meta_query` 414 ms): it counts all 47,500 matches for pagination.
+
+- **Decision: lookup table.** With `meta_query`, MariaDB has to start from departures or postmeta, build a temporary table and filesort; the cost grows with the number of tours. The lookup table lets it start from the price index, and a "cheapest first" block reads only as many index entries as it shows. The full tables and EXPLAIN output are in [`tests/perf/RESULTS.md`](tests/perf/RESULTS.md).
+
+**Keeping the lookup table right.** It is modelled on WooCommerce's `wc_product_meta_lookup`. Post meta remains the source of truth and the table is derived from it:
+- **Sync:** the `added/updated/deleted_post_meta` hooks for `_wptb_price` on tours, plus `deleted_post`. Every WordPress write path goes through these: the editor and meta box, REST, `wp_insert_post()` `meta_input`, WP-CLI and importers.
+- **One definition:** a single SQL expression computes the expected row from the meta, so sync, rebuild and drift checks cannot disagree.
+- **Migration:** schema version 1.1.0 creates the table and backfills it on upgrade and on activation.
+- **Failures:** a failed sync never breaks saving a tour. It is logged and sets a flag, and the next request rebuilds the table.
+- **Writes that bypass WordPress** (raw SQL imports, restored backups) are caught by a daily cron rebuild. `wp tour-booking reconcile` reports missing, stale and orphan rows, and `--fix` rebuilds.
+- **Price sort:** `INNER JOIN … ORDER BY price, tour_id`, which is exactly the index order. The trade-off was measured: a LEFT JOIN that keeps unpriced tours last forced a filesort of every tour (13× slower even at 1,000 tours). Tours with **no price at all** (possible only through code, because the editor requires one) are therefore left out of price-sorted lists. They still appear in the default order.
+
+**Caching and query count.**
+- `WP_Query` caches result IDs keyed on the SQL and on post changes. Seat changes don't touch posts, so availability searches set `cache_results => false` and prime post, meta and term caches in bulk instead.
+- Cards load the departures of all listed tours in one query. A PHPUnit test checks that rendering 2 or 8 result cards takes the same number of queries.
+
+**Input handling.**
+- The search form uses GET with no nonce: it is read-only, and URLs must be shareable.
+- `SearchCriteria` validates every parameter:
+  - strict date and price formats;
+  - length limits;
+  - a whitelist for the sort;
+  - arrays rejected.
+- An unknown destination matches nothing (with a notice) instead of silently widening to all tours.
+- Values reach SQL only through `$wpdb->prepare` and are never echoed raw.
+
 ## 6. Security
 
 - **Nonces:** on the booking form, the meta box, and admin actions (bulk nonce).
@@ -168,9 +244,10 @@ The home page, menu and footer markup was checked in the block editor: every blo
 
 | Suite | Command | What it proves |
 |---|---|---|
-| PHPUnit integration (95 tests, ~1,690 assertions) | `./bin/test.sh` | Rollback on injected failures (exception before commit, DB error after INSERT); mail failure doesn't undo a booking; idempotent replay, payload conflict, unique-index race fallback; cancel/confirm compare-and-swap incl. simulated lost race; corrupted-counter refusal; site-timezone rules (Auckland, Los Angeles, manual +5:30 offset, cutoff filter, admin past-date rule); input validation (14 adversarial inputs); CSRF/nonce, honeypot, rate limit, escaping of prefilled values, forged confirmation tokens; admin capability, nonce and GET-is-safe checks, bulk duplicate IDs; meta box inventory rules; schema (InnoDB, unique keys, CHECK); seeding idempotency; reconcile; front end (one-query departure loading for listings, card availability states, escaping, shortcode filtering, seat selector limited by the chosen departure and the per-booking maximum, sold-out dates disabled, money formatting, block templates registered, fixture images: path-traversal rejected, attached once with credit). |
-| Adversarial (27 checks) | `./bin/adversarial.sh` | Against the real running site, with separate processes and connections: 50 concurrent bookings for 5 seats → exactly 5 booked; 20 concurrent identical submissions → 1 booking, same reference; 10 concurrent cancels → released once; CSRF/GET/honeypot; stored XSS; malformed input; rate limiting; global "no drift" invariant. |
-| Smoke (25 checks) | `./tests/smoke/fresh-start.sh --yes` | Fresh volumes → one command → site, plugin and seed OK; re-provisioning is idempotent; setup with the database down fails fast with a clear message; `bin/up.sh` propagates a failing setup's exit code and prints diagnostics; no credentials in output; home page shows tour cards, every tour has a photo, WordPress sample content removed; hero button styles applied. |
+| PHPUnit integration (165 tests, ~2,420 assertions) | `./bin/test.sh` | Rollback on injected failures (exception before commit, DB error after INSERT); mail failure doesn't undo a booking; idempotent replay, payload conflict, unique-index race fallback; cancel/confirm compare-and-swap incl. simulated lost race; corrupted-counter refusal; site-timezone rules (Auckland, Los Angeles, manual +5:30 offset, cutoff filter, admin past-date rule); input validation (14 adversarial inputs); CSRF/nonce, honeypot, rate limit, escaping of prefilled values, forged confirmation tokens; admin capability, nonce and GET-is-safe checks, bulk duplicate IDs; meta box inventory rules; schema (InnoDB, unique keys, CHECK); seeding idempotency; reconcile; front end (one-query departure loading for listings, card availability states, escaping, shortcode filtering, seat selector limited by the chosen departure and the per-booking maximum, sold-out dates disabled, money formatting, block templates registered, fixture images: path-traversal rejected, attached once with credit). **Task 1 (70 tests):** search input validation (18 adversarial inputs, swapped ranges, past dates, Auckland timezone); one departure must satisfy the whole date search (sold out inside + open outside, cancelled, boundary days, started this morning vs tonight); a combined-filter matrix where each tour fails exactly one condition; child destinations without duplicates; inclusive numeric price bounds; price sort with stable ties; booking the last seat removes a tour from results and cancelling restores it; archive main query, pagination keeping the search, `noindex`, notices with no reflected input; constant query count for 2 vs 8 cards; lookup table sync on every write path (meta API, `wp_insert_post` `meta_input`, meta box, delete), a failed sync that heals on the next request, rebuild, drift, schema upgrade from 1.0.0; blocks registered from `block.json`, filtered output, hostile attributes clamped, *next N days* relative to today, live availability without re-saving, *View all* link, unique form IDs, block-renderer endpoint permissions and attribute validation. |
+| Adversarial (37 checks) | `./bin/adversarial.sh` | Against the real running site, with separate processes and connections: 50 concurrent bookings for 5 seats → exactly 5 booked; 20 concurrent identical submissions → 1 booking, same reference; 10 concurrent cancels → released once; CSRF/GET/honeypot; stored XSS; malformed input; rate limiting; **search** with XSS, arrays, SQL fragments, absurd and oversized parameters (no errors, nothing reflected); a date search before and after 10 concurrent bookings sell a departure out, and after a cancellation; global "no drift" invariant. |
+| Smoke (40 checks) | `./tests/smoke/fresh-start.sh` | Runs in its **own compose project** (`tour-booking-smoke`, own volumes and ports 8180/8125), so the development site and its bookings are untouched; the project is removed afterwards. Fresh volumes → one command → site, plugin and seed OK; re-provisioning is idempotent; setup with the database down fails fast with a clear message; `bin/up.sh` propagates a failing setup's exit code and prints diagnostics; no credentials in output; home page shows tour cards, every tour has a photo, WordPress sample content removed; hero button styles applied; schema 1.1.0, price lookup table backfilled, `reconcile` clean, daily rebuild scheduled; both blocks registered, the home page stores and renders them (including the *next 7 days* block with window dates and *View all*), the block preview endpoint refuses anonymous requests; search by destination + price, by date window (only the tour with a departure inside it), price sort, invalid input with notices, unfiltered archive unchanged and indexable. |
+| Benchmark | `./bin/benchmark.sh` | Search query time and EXPLAIN plans at 1k/10k/50k tours, `meta_query` vs. lookup table vs. the shipped query, with an identical-results check (§5a, [`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)). |
 
 The WordPress test framework wraps every test in its own transaction, so under tests `Transaction` switches to SAVEPOINTs (filter `wptb_transaction_use_savepoints`). A nested `START TRANSACTION` would otherwise implicitly commit the test's transaction. Genuine cross-connection races are covered by the adversarial suite.
 
@@ -185,7 +262,26 @@ The WordPress test framework wraps every test in its own transaction, so under t
 - Theme: **Ipsum**, the default block theme of WordPress 7.2. The front end was also checked in Twenty Twenty-Five (see §6a).
 - Seed data uses **relative dates** (day offsets from today), so the demo never runs out of upcoming departures. The brand "Little Compass Tours" and all customers in the seed data are fictional.
 
-## 9. Exclusions and known limitations (Task 0)
+**Task 1**
+- A date search means "a departure **starts** in this window". Multi-day tours are matched on their start date.
+- Price search uses the tour's per-person price (one price per tour; per-departure pricing doesn't exist yet).
+- A country includes its cities, through the destination hierarchy.
+- Visitors who search are looking for something they can book, so any date filter implies "has seats". Without dates, sold-out tours stay listed (with a *Sold out* badge), as in Task 0.
+- Search pages are for visitors, not search engines, hence `noindex, follow`. Unfiltered archives stay indexable.
+
+## 9. Exclusions and known limitations
+
+**Task 1**
+- **Travellers filter:** left out by agreement ("has at least N seats"). The availability SQL takes it as one more condition on the same departure row when it is added.
+- **No free-text search** (by tour name), no map, no facet counts ("Portugal (3)"), no live results without a page load. The form is a plain GET form that works without JavaScript.
+- **Tours with no price at all** are left out of price-sorted lists (§5a). The editor always stores a price, so this affects only tours created through code.
+- **Ties in a price sort** are ordered by tour ID, not by title, so the database can read the price index in order.
+- **Caching:** results depend on live seat counts. Pages with a Tours block or a date search should not be full-page cached for long, as for tour pages (see below).
+- **Block preview:** the editor preview is the real server output, but links in it are inert, and it refreshes after each settings change with a short delay.
+- **The benchmark** runs on one laptop in Docker with MariaDB's default 128 MB buffer pool. The numbers are for comparison, not capacity planning.
+- **Not checked in a browser:** the editor on a phone-sized screen, and right-to-left languages.
+
+**Task 0**
 
 - **Out of scope:** payments, customer self-service, search and blocks (Tasks 1–3); per-departure pricing; translations (strings are wrapped, but no `.pot` file is shipped yet); a GDPR exporter/eraser (planned with accounts in Task 2).
 - **Full-page caching:** this would cache the form's nonce and idempotency key. Exclude tour pages from page caches; rendering the form client-side is a candidate for a later task.
@@ -209,11 +305,13 @@ The WordPress test framework wraps every test in its own transaction, so under t
 | Wikimedia Commons | Demo tour photos (CC BY / CC BY-SA), downloaded once and committed | Credits in `fixtures/images/CREDITS.md`; nothing is fetched at runtime. |
 | Mailpit (local container) | Captures every e-mail WordPress sends | Nothing leaves the machine. |
 
-No third-party APIs, credentials or API keys are used in Task 0.
+No third-party APIs, credentials or API keys are used in Task 0 or Task 1. Task 1 adds no dependencies: the blocks use the WordPress scripts that ship with core.
 
 ## 11. AI usage
 
-Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing agent, with the human author reviewing every step and intervening. The complete session export, from the first prompt to the final README update, is [`transcripts/task-0-final.txt`](transcripts/task-0-final.txt) (see [`transcripts/README.md`](transcripts/README.md)).
+Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing agent, with the human author reviewing every step and intervening. The complete session exports, from the first prompt to the final README update, are [`transcripts/task-0-final.txt`](transcripts/task-0-final.txt) and [`transcripts/task-1-final.txt`](transcripts/task-1-final.txt) (see [`transcripts/README.md`](transcripts/README.md)).
+
+### Task 0
 
 **Process.** The architecture was proposed and agreed in a planning phase before any code was written. The human then tightened the booking workflow requirements (duplicate submissions, rollback, release-once, site timezone, service readiness). The implementation followed that plan, and each step was verified by running it. After reviewing the first working version, the human asked for a customer-facing polish round (listing, tour page, booking card, navigation, demo content), kept within Task 0 scope and verified in a browser on desktop and mobile. A final review round fixed the hero buttons.
 
@@ -256,7 +354,52 @@ Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing ag
 - **Shortcode plus block templates** for listings vs. a Gutenberg block: a block is Task 1 scope, and this keeps Task 0 free of a JS build step.
 - **Demo styling outside the plugin** (demo script, Global Styles) vs. plugin CSS: the plugin stays theme-neutral, and a real site can drop the demo layer with `DEMO_SITE=0`.
 
+### Task 1
+
+**Process.** The AI reviewed the assignment and code and proposed an approach before writing anything. The human then decided the open questions. Implementation, tests, the benchmark and browser checks followed. The work was paused twice (interrupted session, interrupted benchmark) and resumed by the human.
+
+**Human decisions**
+
+| Human decision / correction | Effect |
+|---|---|
+| Benchmark price filtering **before** adding a lookup table; add it only if justified, and then with reliable sync and migration | A benchmark in a separate database at 1k/10k/50k tours with EXPLAIN plans (§5a). It justified the table, which ships with meta-hook sync, a 1.1.0 migration with backfill, self-healing, a daily rebuild and `reconcile`. |
+| Native WordPress JavaScript APIs for the blocks, no build step | Editor scripts use the `wp.*` globals with hand-written `index.asset.php` files. |
+| Include the separate *Tour search* block, reusing the existing filtering | One search template and one `SearchCriteria` for the archive, the block and the Tours block's *View all* link. |
+| Leave the travellers filter out | Documented in §9; the availability SQL is ready for it. |
+| Keep benchmarks, EXPLAIN output and regression tests in the verification | `tests/perf/` plus 70 PHPUnit tests and 10 adversarial checks. |
+| Interrupted a long benchmark run, then asked to check whether it was still running or had finished before restarting | The container was found still running; the AI waited for it instead of starting a second run. |
+| Asked for the fresh-start smoke test to run in an isolated compose project, preserving the development database and a manual booking | The smoke test now isolates itself by default (own project, volumes, network, ports; refuses the dev project name and busy ports) and gained 13 checks for the clean install, search and blocks. The dev stack was compared before and after: identical. |
+| No commit or push before review | Nothing committed; one commit per task after approval (tag `task-1`). |
+
+**AI mistakes caught during development**
+- The **first price sort** used a LEFT JOIN so tours without a price stayed listed (last), with ties by title. This was added without measuring it. The benchmark of the shipped query showed it forced a filesort: 13× slower than the measured variant even at 1,000 tours. It was replaced with an index-order sort (§5a), and unpriced tours now drop out of price-sorted lists.
+- The benchmark's "shipped query" rows were first measured while the plugin still used `meta_query`. Then, after the constructor changed, the benchmark crashed. Both were fixed and the benchmark was re-run.
+- The search's SQL filter first read "now" from the plugin's own clock instead of the query's. Tests with a frozen clock would have been non-deterministic. Each query now carries its own site-local cutoff.
+- A missing `use` import caused a fatal error on the dev site. It was found within a minute by the curl checks.
+- PHPUnit found two real bugs:
+  - a search from one main query could leak into the next in the same PHP process (reset per query);
+  - an "undefined array key" warning when a block was rendered with incomplete attributes.
+- Browser checks found three layout bugs:
+  - on the archive (six fields) the date inputs overflowed into the price field (missing `border-box`, too narrow a basis);
+  - the date placeholder was clipped at 320 px (the date pair now wraps);
+  - in the editor sidebar the two date inputs overflowed the panel (now stacked).
+- The query-count test was first flaky: WordPress loads theme roots once per process. A warm-up run fixed it, and a diff of normalised queries proved the cause.
+- An adversarial "huge input" check first sent a 10 KB URL, which Apache rejects (414) before WordPress runs, so it tested nothing. It now sends a payload that reaches PHP.
+- An adversarial check that could never fail (`… || true`) was removed before the first run.
+- The Task 0 smoke test wiped the development project's volumes. Before running it the AI checked the database, found a booking the human had made by hand and stopped to ask; the human asked for an isolated run instead. Two checks in the AI's first draft of the extended smoke test could not work (one could never fail, one grepped multi-line HTML line by line); both were fixed before the run.
+- While trying to open a shell, the AI accidentally re-ran the idempotent provisioning container. This did no harm, and it was disclosed.
+- On Windows, Git Bash stripped backslashes from inline edit scripts (PHP namespaces, regexes). Edits moved to script files, and every touched file was re-checked.
+
+**Trade-offs made with AI assistance**
+- **Lookup table vs. `meta_query`:** an extra table to keep in sync, in exchange for 15–30× faster filtered searches and up to 700× faster "cheapest first" blocks at 50,000 tours (§5a).
+- **Server-rendered (dynamic) blocks** vs. saved HTML: availability is always live and markup changes need no block migrations; each view costs a query (the same query as the archive).
+- **`ServerSideRender` preview** vs. a client-side preview: the editor shows exactly what visitors see, with no duplicated rendering code, at the cost of a request per change.
+- **GET form without JavaScript dependency** vs. instant (AJAX) results: shareable URLs, back button and pagination work, and it degrades gracefully; each search is a page load.
+- **`cache_results => false`** for availability searches: correct after every booking, at the cost of the WP_Query ID cache (post data is still primed in bulk).
+
 ## 12. Time spent
+
+### Task 0
 
 About **4–5 hours** in total for Task 0, in one AI-assisted working session on 18 December 2026. The split below is approximate.
 
@@ -270,3 +413,17 @@ About **4–5 hours** in total for Task 0, in one AI-assisted working session on
 | **Total** | **≈ 4:30** |
 
 This is more than the plan's ~3.5-hour estimate. The time went into the stricter integrity and readiness requirements agreed before coding, and into the front-end polish round requested after the first review.
+
+### Task 1
+
+About **3–5 hours** of working time for Task 1 (as reported by the author), on 18 December 2026, across three sittings (the session was interrupted twice). The split below is a rough share of that time.
+
+| Activity | Approx. share |
+|---|---|
+| Review of the assignment and code; approach proposal; human decisions | ~10% |
+| Benchmark harness, data generator, EXPLAIN analysis and decision | ~15% |
+| Implementation: search criteria and query, price lookup table (sync, migration, self-heal, reconcile), archive and cards, two blocks, demo page | ~35% |
+| Testing: 70 PHPUnit tests, adversarial search checks, smoke checks, fixing what they found | ~20% |
+| Browser checks (front end at 1366/390/320 px, editor) and the layout fixes they found; final benchmark run | ~10% |
+| Documentation | ~10% |
+| **Total** | **≈ 3–5 hours** |

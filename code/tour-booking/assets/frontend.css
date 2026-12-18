@@ -243,3 +243,46 @@
 	.wptb-tour-card:hover { transform: none; }
 	.wptb-tour-card:hover .wptb-tour-card__media img { transform: none; }
 }
+
+/* ---------- Search form (archive + Tour search block) ---------- */
+.wptb-search {
+	display: flex; flex-wrap: wrap; align-items: flex-end; gap: .9rem 1rem; margin: 1.5rem 0 0;
+	padding: clamp(.9rem, 2.5vw, 1.25rem); background: var(--wptb-soft);
+	border: 1px solid var(--wptb-line); border-radius: var(--wptb-radius);
+}
+.wptb-search__field { display: grid; gap: .3rem; flex: 1 1 11rem; min-width: 0; }
+.wptb-search__field--destination { flex-basis: 13rem; }
+.wptb-search__field--sort { flex: 0 1 11rem; }
+.wptb-search__group { flex: 1 1 13rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.wptb-search__group--dates { flex: 2 1 20rem; } /* Two date inputs need ~9.5rem each with the picker icon. */
+.wptb-search__group legend { padding: 0; margin-bottom: .3rem; font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--wptb-muted); }
+.wptb-search__pair { display: flex; gap: .5rem; }
+.wptb-search__pair .wptb-search__field { flex: 1 1 0; }
+.wptb-search__group--dates .wptb-search__pair { flex-wrap: wrap; row-gap: .6rem; }
+.wptb-search__group--dates .wptb-search__pair .wptb-search__field { flex: 1 1 9rem; } /* Side by side only when both dates fit; stacked on narrow phones. */
+.wptb-search label { font-size: .85rem; font-weight: 600; }
+.wptb-search input, .wptb-search select {
+	box-sizing: border-box; min-width: 0; width: 100%; min-height: 2.75rem; padding: .55rem .7rem; font: inherit; font-size: 1rem; color: inherit;
+	background: var(--wptb-bg); border: 1px solid color-mix(in srgb, var(--wptb-text) 28%, transparent); border-radius: 8px;
+}
+.wptb-search input:focus, .wptb-search select:focus { outline: 2px solid var(--wptb-text); outline-offset: 1px; border-color: transparent; }
+.wptb-search__actions { flex: 0 0 auto; }
+.wptb-search__actions .wptb-button { min-height: 2.75rem; border: 0; cursor: pointer; font-size: 1rem; }
+.wptb-search--stacked { flex-direction: column; align-items: stretch; }
+.wptb-search--stacked > * { flex: 0 0 auto; }
+.wptb-search--stacked .wptb-search__actions .wptb-button { width: 100%; }
+@media (max-width: 600px) {
+	.wptb-search > * { flex-basis: 100%; }
+	.wptb-search input[type="date"] { padding-inline: .45rem; font-size: .95rem; } /* Keeps mm/dd/yyyy clear of the picker icon at 320-390px. */
+	.wptb-search__actions .wptb-button { width: 100%; }
+}
+
+.wptb-archive__count { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; margin: 1.25rem 0 0; }
+.wptb-archive__clear { font-weight: 600; color: inherit; }
+.wptb-notice--info { margin: 1rem 0 0; border-color: color-mix(in srgb, var(--wptb-warn) 35%, transparent); background: var(--wptb-warn-bg); color: #4d2f00; }
+
+/* Tours block: editor-chosen column count on wide screens, fluid below. */
+@media (min-width: 1000px) {
+	.wptb-tour-grid--columns { grid-template-columns: repeat(var(--wptb-columns, 3), minmax(0, 1fr)); }
+}
+.wptb-tours-block__more { margin: 1.5rem 0 0; text-align: center; }

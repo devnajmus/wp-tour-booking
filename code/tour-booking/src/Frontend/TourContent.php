@@ -67,6 +67,8 @@ final class TourContent {
 		$error   = isset( $_GET['wptb_error'] ) ? sanitize_key( wp_unslash( $_GET['wptb_error'] ) ) : '';
 		$fields  = isset( $_GET['wptb_fields'] ) ? array_map( 'sanitize_key', explode( ',', sanitize_text_field( wp_unslash( $_GET['wptb_fields'] ) ) ) ) : array();
 		$prefill = isset( $_GET['wptb_prefill'] ) ? BookingFormHandler::prefill( sanitize_key( wp_unslash( $_GET['wptb_prefill'] ) ) ) : null;
+		// Departure chosen in a date search (a hint only: ignored unless it is open on this tour).
+		$wanted = isset( $_GET[ TourCatalog::DEPARTURE_PARAM ] ) && is_scalar( $_GET[ TourCatalog::DEPARTURE_PARAM ] ) ? absint( $_GET[ TourCatalog::DEPARTURE_PARAM ] ) : 0;
 		// phpcs:enable
 
 		$booking = null;
@@ -79,7 +81,7 @@ final class TourContent {
 
 		$user     = wp_get_current_user();
 		$defaults = array(
-			'departure_id' => '',
+			'departure_id' => $wanted ? (string) $wanted : '',
 			'seats'        => '1',
 			'name'         => $user->exists() ? $user->display_name : '',
 			'email'        => $user->exists() ? $user->user_email : '',

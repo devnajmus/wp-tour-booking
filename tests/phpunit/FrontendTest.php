@@ -16,12 +16,15 @@ use TourBooking\Plugin;
 use TourBooking\Support\Format;
 use TourBooking\Tours\DepartureRules;
 use TourBooking\Support\SystemClock;
+use TourBooking\Tours\TourLookup;
 use TourBooking\Tours\TourPostType;
+use TourBooking\Tours\TourSearch;
 
 final class FrontendTest extends TestCase {
 
 	private function catalog(): TourCatalog {
-		return new TourCatalog( $this->departures, new DepartureRules( new SystemClock() ) );
+		$rules = new DepartureRules( new SystemClock() );
+		return new TourCatalog( $this->departures, $rules, new TourSearch( $this->departures, $rules, new TourLookup() ) );
 	}
 
 	private function content(): TourContent {

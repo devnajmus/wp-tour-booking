@@ -1,28 +1,68 @@
 #!/usr/bin/env bash
-# Fresh-environment readiness check.
+# Fresh-environment readiness check, in an ISOLATED Docker Compose project.
 #
-#   ./tests/smoke/fresh-start.sh --yes
+#   ./tests/smoke/fresh-start.sh            # run, then remove the smoke project
+#   ./tests/smoke/fresh-start.sh --keep     # leave it running for inspection
 #
-# DESTRUCTIVE for this project only: deletes the "tour-booking" compose project's
-# containers and volumes (demo database + WordPress files), then rebuilds everything.
-# Other Docker projects are never touched.
+# It builds a brand-new stack under its own project name, with its own volumes,
+# network and ports (default: project "tour-booking-smoke", http://localhost:8180,
+# Mailpit 8125), so the development site ("tour-booking", port 8080), its database
+# and any manual bookings are never touched. Override with SMOKE_PROJECT,
+# SMOKE_WP_PORT and SMOKE_MAILPIT_PORT. The only shared resources are the
+# repository's source files (bind mounts) and cached images.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-if [[ "${1:-}" != "--yes" ]]; then
-	echo "This wipes the tour-booking project's Docker volumes. Re-run with --yes to continue." >&2
+keep=0
+for arg in "$@"; do
+	case "$arg" in
+		--keep) keep=1 ;;
+		--yes) ;; # Accepted for compatibility; the run no longer touches the dev stack.
+		*) echo "usage: $0 [--keep]" >&2; exit 2 ;;
+	esac
+done
+
+export COMPOSE_PROJECT_NAME="${SMOKE_PROJECT:-tour-booking-smoke}"
+export WP_PORT="${SMOKE_WP_PORT:-8180}"
+export MAILPIT_UI_PORT="${SMOKE_MAILPIT_PORT:-8125}"
+unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR
+port="$WP_PORT"
+
+# Guards: never run against the development project or a port something else answers on.
+if [[ "$COMPOSE_PROJECT_NAME" == "tour-booking" ]]; then
+	echo "Refusing to run: '${COMPOSE_PROJECT_NAME}' is the development project. Use another SMOKE_PROJECT." >&2
 	exit 2
+fi
+if [[ -z "$(docker compose ps -a -q 2>/dev/null)" ]]; then
+	for p in "$WP_PORT" "$MAILPIT_UI_PORT"; do
+		if curl -s -o /dev/null --max-time 2 "http://localhost:${p}/"; then
+			echo "Refusing to run: port ${p} is already in use. Set SMOKE_WP_PORT / SMOKE_MAILPIT_PORT." >&2
+			exit 2
+		fi
+	done
 fi
 
 failures=0
 pass() { echo "  PASS $*"; }
 fail() { echo "  FAIL $*"; failures=$((failures + 1)); }
 wpcli() { MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T --entrypoint wp setup --path=/var/www/html "$@" 2>/dev/null; }
-port="${WP_PORT:-8080}"
+cards() { grep -o 'class="wptb-tour-card ' <<<"$1" | wc -l | tr -d ' '; }
+cleanup() {
+	if [[ $keep -eq 0 ]]; then
+		docker compose --profile test down -v --remove-orphans >/dev/null 2>&1
+		echo "Removed the isolated smoke project '${COMPOSE_PROJECT_NAME}' (containers, network, volumes)."
+	else
+		echo "Kept '${COMPOSE_PROJECT_NAME}' at http://localhost:${port}/ - remove it with: COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME} docker compose --profile test down -v"
+	fi
+}
+trap cleanup EXIT
 
-echo "1. clean slate (this project only)"
+echo "Isolated project '${COMPOSE_PROJECT_NAME}', site http://localhost:${port}/"
+
+echo "1. clean slate (smoke project only)"
 docker compose --profile test down -v --remove-orphans >/dev/null 2>&1
-[[ -z "$(docker compose ps -a -q)" ]] && pass "no project containers left" || fail "project containers remain"
+[[ -z "$(docker compose ps -a -q)" ]] && pass "no smoke-project containers left" || fail "smoke-project containers remain"
+[[ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")" ]] && pass "no smoke-project volumes left (fresh database)" || fail "smoke-project volumes remain"
 
 echo "2. one-command start"
 log=$(mktemp)
@@ -31,37 +71,66 @@ bash bin/up.sh >"$log" 2>&1; rc=$?
 grep -q '^\[setup\] READY' "$log" && pass "READY reported" || fail "no READY line"
 grep -qiE 'password|admin / ' "$log" && fail "credentials printed in output" || pass "no credentials in output"
 
-echo "3. site works"
+echo "3. clean installation and seeded data"
 for path in / /tours/ /tours/lisbon-old-town-walk/ /wp-login.php; do
 	code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${port}${path}")
 	[[ "$code" == "200" ]] && pass "GET ${path} -> 200" || fail "GET ${path} -> ${code}"
 done
 wpcli plugin is-active tour-booking && pass "plugin active" || fail "plugin not active"
+[[ "$(wpcli option get wptb_db_version)" == "1.1.0" ]] && pass "schema version 1.1.0" || fail "schema version: $(wpcli option get wptb_db_version)"
 tours=$(wpcli post list --post_type=wptb_tour --format=count)
 bookings=$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings" --skip-column-names)
 [[ "$tours" == "10" ]] && pass "10 tours seeded" || fail "tours seeded: ${tours}"
 [[ "$bookings" == "7" ]] && pass "7 bookings seeded" || fail "bookings seeded: ${bookings}"
-wpcli tour-booking reconcile | grep -q 'consistent' && pass "seat counters consistent" || fail "seat counter drift"
+[[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_tour_lookup" --skip-column-names)" == "10" ]] && pass "price lookup table backfilled (10 rows)" || fail "price lookup table not filled"
+reconcile=$(wpcli tour-booking reconcile)
+grep -q 'All seat counters are consistent' <<<"$reconcile" && grep -q 'lookup table matches every tour price' <<<"$reconcile" && pass "reconcile: seat counters and price lookup consistent" || fail "reconcile reported drift"
+[[ -n "$(wpcli cron event list --hook=wptb_lookup_rebuild --field=hook)" ]] && pass "daily lookup rebuild scheduled" || fail "lookup rebuild not scheduled"
 home=$(curl -s "http://localhost:${port}/")
-[[ $(grep -o 'class="wptb-tour-card ' <<<"$home" | wc -l) -eq 6 ]] && pass "home page lists 6 tour cards" || fail "home page tour cards missing"
 grep -qF "demo-hero__actions .wp-block-button__link:focus-visible" <<<"$home" && [[ $(wpcli post list --post_type=wp_global_styles --format=count) == 1 ]] && pass "hero button styles applied (one Global Styles post)" || fail "hero button styles missing"
 [[ "$(wpcli eval 'echo count(array_filter(get_posts(["post_type"=>"wptb_tour","numberposts"=>-1,"fields"=>"ids"]),"has_post_thumbnail"));')" == "10" ]] && pass "every tour has a photo" || fail "tour photos missing"
 [[ "$(wpcli post list --post_type=post,page --name=hello-world --format=count)$(wpcli post list --post_type=page --name=sample-page --format=count)" == "00" ]] && pass "WordPress sample content removed" || fail "sample content still present"
 
-echo "4. provisioning is idempotent"
+echo "4. Gutenberg blocks"
+[[ "$(wpcli eval '$r=WP_Block_Type_Registry::get_instance(); foreach (["tour-booking/tours","tour-booking/tour-search"] as $n) { $t=$r->get_registered($n); echo $t && $t->is_dynamic() && $t->editor_script_handles ? "ok " : "missing "; }')" == "ok ok " ]] && pass "both blocks registered (dynamic, with editor scripts)" || fail "blocks not registered"
+[[ $(cards "$home") -ge 6 && $(grep -o 'wp-block-tour-booking-tours' <<<"$home" | wc -l) -eq 2 ]] && pass "home page renders 2 Tours blocks with tour cards" || fail "home page Tours blocks missing"
+grep -q 'wp-block-tour-booking-tour-search' <<<"$home" && grep -q 'name="tour_dest"' <<<"$home" && pass "home page renders the Tour search block" || fail "home page search form missing"
+week=$(tr -d '\n' <<<"$home" | grep -o 'Departing in the next 7 days.*')
+grep -q 'Dates in your search' <<<"$week" && grep -q 'View all matching tours' <<<"$week" && pass "'next 7 days' block shows window dates and a View all link" || fail "'next 7 days' block wrong"
+saved=$(wpcli eval '$out=[]; $walk=function($bs) use (&$walk,&$out){ foreach ($bs as $b) { if (str_starts_with((string) $b["blockName"], "tour-booking/")) { $out[] = $b["blockName"] . wp_json_encode($b["attrs"]); } $walk($b["innerBlocks"]); } }; $walk(parse_blocks(get_post(get_option("page_on_front"))->post_content)); echo implode("|", $out);')
+[[ "$saved" == 'tour-booking/tour-search{"buttonText":"Find tours"}|tour-booking/tours{"limit":6,"columns":3,"headingLevel":3}|tour-booking/tours{"dateMode":"next","withinDays":7,"orderBy":"price_asc","limit":3,"columns":3,"headingLevel":3,"showViewAll":true}' ]] && pass "home page stores the 3 plugin blocks with their settings" || fail "saved blocks: ${saved}"
+render=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${port}/wp-json/wp/v2/block-renderer/tour-booking/tours?context=edit")
+[[ "$render" == "401" || "$render" == "403" ]] && pass "editor preview endpoint refuses anonymous requests (${render})" || fail "block-renderer answered ${render} to an anonymous request"
+
+echo "5. search filters"
+r=$(curl -s "http://localhost:${port}/tours/?tour_dest=portugal&tour_max=100")
+[[ $(cards "$r") -eq 2 ]] && grep -q 'Lisbon Old Town' <<<"$r" && grep -q 'Porto Wine' <<<"$r" && grep -q 'noindex' <<<"$r" && pass "destination + price: Portugal up to 100 -> Lisbon and Porto, noindex" || fail "Portugal up to 100: $(cards "$r") cards"
+from=$(wpcli eval 'echo wp_date("Y-m-d", time() + 4 * DAY_IN_SECONDS);')
+to=$(wpcli eval 'echo wp_date("Y-m-d", time() + 6 * DAY_IN_SECONDS);')
+r=$(curl -s "http://localhost:${port}/tours/?tour_dest=portugal&tour_from=${from}&tour_to=${to}")
+[[ $(cards "$r") -eq 1 ]] && grep -q 'Lisbon Old Town' <<<"$r" && grep -q 'Dates in your search' <<<"$r" && grep -q 'wptb_departure=' <<<"$r" && pass "dates: Portugal ${from}..${to} -> only Lisbon (departs day 5; Porto days 3/10, Douro 14/28)" || fail "date search: $(cards "$r") cards"
+r=$(curl -s "http://localhost:${port}/tours/?tour_dest=italy&tour_sort=price_desc")
+order=$(grep -o 'wptb-tour-card__price">[^$]*\$[0-9]*' <<<"$(tr -d '\n\t' <<<"$r")" | grep -o '[0-9]*$' | tr '\n' ' ')
+[[ "$order" == "85 69 55 " ]] && pass "sort: Italy by price, high to low -> 85 69 55" || fail "price sort order: ${order}"
+r=$(curl -s "http://localhost:${port}/tours/?tour_dest=atlantis&tour_min=abc")
+[[ $(cards "$r") -eq 0 ]] && grep -q 'We could not find that destination' <<<"$r" && grep -q 'A price was not valid' <<<"$r" && pass "invalid input: unknown destination matches nothing, notices shown" || fail "invalid input handling"
+r=$(curl -s "http://localhost:${port}/tours/")
+[[ $(cards "$r") -eq 10 ]] && ! grep -q 'noindex' <<<"$r" && pass "unfiltered archive: all 10 tours, indexable" || fail "unfiltered archive changed"
+
+echo "6. provisioning is idempotent"
 bash bin/up.sh >"$log" 2>&1; rc=$?
 [[ $rc -eq 0 ]] && pass "second bin/up.sh exited 0" || fail "second bin/up.sh exited $rc"
 [[ "$(wpcli post list --post_type=wptb_tour --format=count)" == "$tours" ]] && pass "tour count unchanged" || fail "tour count changed"
 [[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings" --skip-column-names)" == "$bookings" ]] && pass "booking count unchanged" || fail "booking count changed"
 
-echo "5. setup fails fast and loudly when the database is down"
+echo "7. setup fails fast and loudly when the database is down"
 docker compose stop db >/dev/null 2>&1
-out=$(SETUP_DB_WAIT_TRIES=3 MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -e SETUP_DB_WAIT_TRIES=3 setup 2>&1); rc=$?
+out=$(MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -e SETUP_DB_WAIT_TRIES=3 setup 2>&1); rc=$?
 [[ $rc -ne 0 ]] && pass "setup exited non-zero ($rc)" || fail "setup exited 0 with db down"
 grep -q 'database not reachable after 3 attempts' <<<"$out" && pass "clear timeout message" || fail "no clear message: $(tail -2 <<<"$out")"
 docker compose start db >/dev/null 2>&1
 
-echo "6. bin/up.sh propagates a provisioning failure"
+echo "8. bin/up.sh propagates a provisioning failure"
 COMPOSE_PATH_SEPARATOR=: COMPOSE_FILE=docker-compose.yml:tests/smoke/setup-fails.override.yml bash bin/up.sh >"$log" 2>&1; rc=$?
 [[ $rc -eq 7 ]] && pass "bin/up.sh exited with setup's code (7)" || fail "bin/up.sh exited $rc (expected 7)"
 grep -q 'diagnostics' "$log" && pass "diagnostics printed" || fail "no diagnostics"

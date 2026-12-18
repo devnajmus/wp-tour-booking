@@ -9,7 +9,7 @@
  *   wp eval-file /demo/site.php
  *
  * Idempotent: everything is matched by slug and updated in place on every run.
- * Uses only core blocks plus the plugin's [tour_booking_tours] shortcode.
+ * Uses only core blocks plus the plugin's Tour search and Tours blocks.
  *
  * @package TourBookingDemo
  */
@@ -172,6 +172,14 @@ $home_content = '<!-- wp:cover {"url":"' . esc_url( $hero_url ) . '","alt":"Roof
 <!-- /wp:buttons --></div></div>
 <!-- /wp:cover -->
 
+<!-- wp:group {"align":"full","className":"demo-search","style":{"spacing":{"padding":{"top":"var:preset|spacing|50","left":"var:preset|spacing|50","right":"var:preset|spacing|50"}}},"layout":{"type":"constrained","contentSize":"1340px"}} -->
+<div class="wp-block-group alignfull demo-search" style="padding-top:var(--wp--preset--spacing--50);padding-right:var(--wp--preset--spacing--50);padding-left:var(--wp--preset--spacing--50)"><!-- wp:heading {"fontSize":"large"} -->
+<h2 class="wp-block-heading has-large-font-size">Find your tour</h2>
+<!-- /wp:heading -->
+
+<!-- wp:tour-booking/tour-search {"buttonText":"Find tours"} /--></div>
+<!-- /wp:group -->
+
 <!-- wp:group {"align":"full","style":{"spacing":{"padding":{"top":"var:preset|spacing|70","bottom":"var:preset|spacing|60","left":"var:preset|spacing|50","right":"var:preset|spacing|50"}}},"layout":{"type":"constrained","contentSize":"1340px"}} -->
 <div class="wp-block-group alignfull" style="padding-top:var(--wp--preset--spacing--70);padding-right:var(--wp--preset--spacing--50);padding-bottom:var(--wp--preset--spacing--60);padding-left:var(--wp--preset--spacing--50)"><!-- wp:group {"layout":{"type":"flex","flexWrap":"wrap","justifyContent":"space-between","verticalAlignment":"bottom"}} -->
 <div class="wp-block-group"><!-- wp:heading {"fontSize":"x-large"} -->
@@ -183,9 +191,19 @@ $home_content = '<!-- wp:cover {"url":"' . esc_url( $hero_url ) . '","alt":"Roof
 <!-- /wp:paragraph --></div>
 <!-- /wp:group -->
 
-<!-- wp:shortcode -->
-[tour_booking_tours limit="6" heading_level="3"]
-<!-- /wp:shortcode --></div>
+<!-- wp:tour-booking/tours {"limit":6,"columns":3,"headingLevel":3} /--></div>
+<!-- /wp:group -->
+
+<!-- wp:group {"align":"full","style":{"spacing":{"padding":{"top":"0","bottom":"var:preset|spacing|60","left":"var:preset|spacing|50","right":"var:preset|spacing|50"}}},"layout":{"type":"constrained","contentSize":"1340px"}} -->
+<div class="wp-block-group alignfull" style="padding-top:0;padding-right:var(--wp--preset--spacing--50);padding-bottom:var(--wp--preset--spacing--60);padding-left:var(--wp--preset--spacing--50)"><!-- wp:heading {"fontSize":"x-large"} -->
+<h2 class="wp-block-heading has-x-large-font-size">Departing in the next 7 days</h2>
+<!-- /wp:heading -->
+
+<!-- wp:paragraph -->
+<p>Last-minute plans? These tours still have seats this week, cheapest first.</p>
+<!-- /wp:paragraph -->
+
+<!-- wp:tour-booking/tours {"dateMode":"next","withinDays":7,"orderBy":"price_asc","limit":3,"columns":3,"headingLevel":3,"showViewAll":true} /--></div>
 <!-- /wp:group -->
 
 <!-- wp:group {"align":"full","style":{"spacing":{"padding":{"top":"var:preset|spacing|60","bottom":"var:preset|spacing|60","left":"var:preset|spacing|50","right":"var:preset|spacing|50"}}},"backgroundColor":"accent-5","layout":{"type":"constrained","contentSize":"1340px"}} -->

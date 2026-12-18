@@ -47,10 +47,88 @@ final class DepartureRepository {
 	}
 
 	/**
-	 * Scheduled departures of a tour that start after the given site-local cutoff.
+	 * SQL condition "this tour has a departure that can be booked now, inside the date
+	 * window": scheduled, at least one seat left, starting after the site-local cutoff,
+	 * with start_date in [from, to]. ALL of it must hold for the SAME departure row,
+	 * which is why it is a single EXISTS - a sold-out departure inside the window plus
+	 * an open one outside it must not make the tour match.
 	 *
-	 * @return Departure[]
+	 * The availability test is the same one reserve_seats() enforces, so a tour that the
+	 * search shows is one the booking form will accept. start_date carries a sargable
+	 * lower bound (the cutoff's date) so the (tour_id, start_date, ...) index prunes the
+	 * range; TIMESTAMP() then settles departures earlier today.
+	 *
+	 * @param string      $tour_id_column Trusted SQL column reference, e.g. "wp_posts.ID".
+	 * @param string      $cutoff_local   DepartureRules::cutoff_local().
+	 * @param string|null $from           Y-m-d (site-local) or null.
+	 * @param string|null $to             Y-m-d (site-local) or null for open-ended.
 	 */
+	public function bookable_exists_sql( string $tour_id_column, string $cutoff_local, ?string $from, ?string $to ): string {
+		$wpdb        = Db::wpdb();
+		$cutoff_date = substr( $cutoff_local, 0, 10 );
+		$lower       = null !== $from && $from > $cutoff_date ? $from : $cutoff_date;
+		$sql         = $wpdb->prepare(
+			"EXISTS (SELECT 1 FROM {$this->table()} wptb_d
+			 WHERE wptb_d.tour_id = {$tour_id_column}
+			   AND wptb_d.status = %s
+			   AND wptb_d.seats_reserved < wptb_d.capacity
+			   AND wptb_d.start_date >= %s
+			   AND TIMESTAMP(wptb_d.start_date, wptb_d.start_time) > %s",
+			Departure::STATUS_SCHEDULED,
+			$lower,
+			$cutoff_local
+		); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		if ( null !== $to ) {
+			$sql .= $wpdb->prepare( ' AND wptb_d.start_date <= %s', $to );
+		}
+		return $sql . ')';
+	}
+
+	/**
+	 * Bookable departures (scheduled, seats left, after the cutoff) inside a date window,
+	 * for many tours in ONE query: the dates a search result card shows.
+	 *
+	 * @param int[] $tour_ids
+	 * @return array<int,Departure[]> keyed by tour ID, soonest first, at most $per_tour each.
+	 */
+	public function bookable_for_tours( array $tour_ids, string $cutoff_local, ?string $from, ?string $to, int $per_tour = 4 ): array {
+		$tour_ids = array_values( array_unique( array_filter( array_map( 'intval', $tour_ids ) ) ) );
+		if ( ! $tour_ids ) {
+			return array();
+		}
+		$wpdb         = Db::wpdb();
+		$cutoff_date  = substr( $cutoff_local, 0, 10 );
+		$lower        = null !== $from && $from > $cutoff_date ? $from : $cutoff_date;
+		$placeholders = implode( ',', array_fill( 0, count( $tour_ids ), '%d' ) );
+		$upper        = null !== $to ? $wpdb->prepare( ' AND start_date <= %s', $to ) : '';
+		$rows         = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT * FROM {$this->table()}
+				 WHERE tour_id IN ({$placeholders}) AND status = %s AND seats_reserved < capacity
+				   AND start_date >= %s AND TIMESTAMP(start_date, start_time) > %s{$upper}
+				 ORDER BY start_date, start_time, id", // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+				array_merge( $tour_ids, array( Departure::STATUS_SCHEDULED, $lower, $cutoff_local ) )
+			) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		);
+		return $this->group( $tour_ids, $rows ?: array(), $per_tour );
+	}
+
+	/**
+	 * @param int[]    $tour_ids
+	 * @param object[] $rows
+	 * @return array<int,Departure[]>
+	 */
+	private function group( array $tour_ids, array $rows, int $per_tour ): array {
+		$grouped = array_fill_keys( $tour_ids, array() );
+		foreach ( $rows as $row ) {
+			$departure = Departure::from_row( $row );
+			if ( count( $grouped[ $departure->tour_id ] ) < $per_tour ) {
+				$grouped[ $departure->tour_id ][] = $departure;
+			}
+		}
+		return $grouped;
+	}
+
 	/**
 	 * Upcoming scheduled departures for many tours in ONE query (tour listings, no N+1).
 	 *
@@ -72,17 +150,14 @@ final class DepartureRepository {
 				array_merge( $tour_ids, array( Departure::STATUS_SCHEDULED, $cutoff_local ) )
 			) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		);
-
-		$grouped = array_fill_keys( $tour_ids, array() );
-		foreach ( $rows ?: array() as $row ) {
-			$departure = Departure::from_row( $row );
-			if ( count( $grouped[ $departure->tour_id ] ) < $per_tour ) {
-				$grouped[ $departure->tour_id ][] = $departure;
-			}
-		}
-		return $grouped;
+		return $this->group( $tour_ids, $rows ?: array(), $per_tour );
 	}
 
+	/**
+	 * Scheduled departures of a tour that start after the given site-local cutoff.
+	 *
+	 * @return Departure[]
+	 */
 	public function upcoming_for_tour( int $tour_id, string $cutoff_local ): array {
 		$wpdb = Db::wpdb();
 		$rows = $wpdb->get_results(

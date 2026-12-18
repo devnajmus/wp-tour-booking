@@ -68,17 +68,21 @@ final class Commands {
 	}
 
 	/**
-	 * Check every departure's seat counter against its seat-holding bookings.
+	 * Check every departure's seat counter against its seat-holding bookings, and the
+	 * search price lookup table against the tours' prices.
 	 *
 	 * ## OPTIONS
 	 *
 	 * [--fix]
-	 * : Correct drifting counters (overbooked departures are only reported).
+	 * : Correct drifting counters (overbooked departures are only reported) and rebuild
+	 * the price lookup table if it drifted.
 	 *
 	 * @param string[]             $args
 	 * @param array<string,string> $assoc
 	 */
 	public function reconcile( array $args, array $assoc ): void {
+		$this->reconcile_lookup( isset( $assoc['fix'] ) );
+
 		$reconciler = $this->plugin->reconciler();
 		$drift      = $reconciler->drift();
 
@@ -99,5 +103,21 @@ final class Commands {
 			\WP_CLI::warning( 'Overbooked (not changed, needs review): ' . implode( ', ', $result['overbooked'] ) );
 		}
 		\WP_CLI::success( sprintf( 'Fixed %d departure(s).', count( $result['fixed'] ) ) );
+	}
+
+	private function reconcile_lookup( bool $fix ): void {
+		$lookup = $this->plugin->lookup();
+		$drift  = $lookup->drift();
+		if ( ! $drift ) {
+			\WP_CLI::success( 'The search price lookup table matches every tour price.' );
+			return;
+		}
+		\WP_CLI\Utils\format_items( 'table', $drift, array( 'tour_id', 'recorded', 'actual' ) );
+		if ( ! $fix ) {
+			\WP_CLI::warning( sprintf( '%d tour price(s) drift in the search lookup table. Re-run with --fix to rebuild it.', count( $drift ) ) );
+			return;
+		}
+		$lookup->rebuild();
+		\WP_CLI::success( sprintf( 'Rebuilt the search price lookup table (%d tour(s) corrected).', count( $drift ) ) );
 	}
 }

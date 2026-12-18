@@ -1,0 +1,28 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "tour-booking/tour-search",
+	"title": "Tour search",
+	"category": "widgets",
+	"icon": "search",
+	"description": "A search form for tours by destination, departure dates and price. Results open on the tours page.",
+	"keywords": [ "tours", "search", "filter", "find", "travel" ],
+	"textdomain": "tour-booking",
+	"attributes": {
+		"showDates": { "type": "boolean", "default": true },
+		"showPrice": { "type": "boolean", "default": true },
+		"showSort": { "type": "boolean", "default": false },
+		"layout": { "type": "string", "enum": [ "bar", "stacked" ], "default": "bar" },
+		"buttonText": { "type": "string", "default": "" }
+	},
+	"supports": {
+		"html": false,
+		"anchor": true,
+		"align": [ "wide", "full" ],
+		"spacing": { "margin": true }
+	},
+	"example": { "attributes": {} },
+	"editorScript": "file:./index.js",
+	"editorStyle": "wptb-block-editor",
+	"style": "wptb-frontend"
+}

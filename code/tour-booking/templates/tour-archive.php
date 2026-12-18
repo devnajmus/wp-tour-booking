@@ -24,13 +24,6 @@ $term = $args['term'];
 		<?php if ( $args['description'] ) : ?>
 			<div class="wptb-archive__description"><?php echo wp_kses_post( $args['description'] ); ?></div>
 		<?php endif; ?>
-		<p class="wptb-muted">
-			<?php
-			/* translators: %d: number of tours */
-			echo esc_html( sprintf( _n( '%d tour', '%d tours', $args['found'], 'tour-booking' ), $args['found'] ) );
-			?>
-		</p>
-
 		<?php if ( count( $args['nav'] ) > 1 ) : ?>
 			<nav class="wptb-pills" aria-label="<?php esc_attr_e( 'Destinations', 'tour-booking' ); ?>">
 				<a class="wptb-pill<?php echo $term ? '' : ' is-current'; ?>" href="<?php echo esc_url( $args['archive_url'] ); ?>"<?php echo $term ? '' : ' aria-current="page"'; ?>><?php esc_html_e( 'All', 'tour-booking' ); ?></a>
@@ -39,6 +32,33 @@ $term = $args['term'];
 				<?php endforeach; ?>
 			</nav>
 		<?php endif; ?>
+
+		<?php echo $args['search_form']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rendered by tour-search.php, escaped there. ?>
+
+		<?php if ( $args['notices'] ) : ?>
+			<div class="wptb-notice wptb-notice--info" role="status">
+				<?php foreach ( $args['notices'] as $wptb_notice ) : ?>
+					<p><?php echo esc_html( $wptb_notice ); ?></p>
+				<?php endforeach; ?>
+			</div>
+		<?php endif; ?>
+
+		<p class="wptb-archive__count" role="status">
+			<span class="wptb-muted">
+			<?php
+			if ( $args['filtered'] ) {
+				/* translators: %d: number of tours */
+				echo esc_html( sprintf( _n( '%d tour matches your search', '%d tours match your search', $args['found'], 'tour-booking' ), $args['found'] ) );
+			} else {
+				/* translators: %d: number of tours */
+				echo esc_html( sprintf( _n( '%d tour', '%d tours', $args['found'], 'tour-booking' ), $args['found'] ) );
+			}
+			?>
+			</span>
+			<?php if ( $args['filtered'] ) : ?>
+				<a class="wptb-archive__clear" href="<?php echo esc_url( $args['clear_url'] ); ?>"><?php esc_html_e( 'Clear search', 'tour-booking' ); ?></a>
+			<?php endif; ?>
+		</p>
 	</header>
 
 	<?php echo $args['grid']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rendered by tour-list.php, escaped there. ?>

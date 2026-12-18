@@ -7,6 +7,7 @@
 
 namespace TourBooking\Install;
 
+use TourBooking\Tours\TourLookup;
 use TourBooking\Tours\TourPostType;
 
 defined( 'ABSPATH' ) || exit;
@@ -18,6 +19,7 @@ final class Activator {
 	public static function activate(): void {
 		Schema::install();
 		self::grant_capabilities();
+		TourLookup::schedule();
 
 		// Register the CPT before flushing so its rewrite rules exist.
 		( new TourPostType() )->register();
@@ -25,6 +27,7 @@ final class Activator {
 	}
 
 	public static function deactivate(): void {
+		TourLookup::unschedule();
 		flush_rewrite_rules();
 	}
 

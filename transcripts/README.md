@@ -5,6 +5,7 @@ Complete AI conversation exports (Claude Code), one per task, added at the end o
 | Task | File |
 |---|---|
 | Task 0 — Foundation | `task-0-final.txt`: the complete Claude Code session, from the first prompt (architecture review) to the final README update |
+| Task 1 — Search and blocks | `task-1-final.txt`: the complete Claude Code session, from the approach proposal to the final README update. The session ran long enough that Claude Code summarised earlier context part-way through; the export shows that summary where it happened. |
 
 The exports include every prompt, the AI's responses, tool calls and tool outputs, and every human correction (rejected tool calls and follow-up instructions). Long tool outputs are collapsed in the export, as Claude Code displays them.
 

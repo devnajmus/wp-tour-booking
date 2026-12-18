@@ -1,0 +1,38 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "tour-booking/tours",
+	"title": "Tours",
+	"category": "widgets",
+	"icon": "palmtree",
+	"description": "Show tour cards with prices and live availability, filtered by destination, departure dates and price.",
+	"keywords": [ "tours", "travel", "trips", "departures", "booking" ],
+	"textdomain": "tour-booking",
+	"attributes": {
+		"destination": { "type": "integer", "default": 0 },
+		"dateMode": { "type": "string", "enum": [ "any", "next", "range" ], "default": "any" },
+		"withinDays": { "type": "integer", "default": 30 },
+		"dateFrom": { "type": "string", "default": "" },
+		"dateTo": { "type": "string", "default": "" },
+		"minPrice": { "type": "string", "default": "" },
+		"maxPrice": { "type": "string", "default": "" },
+		"onlyAvailable": { "type": "boolean", "default": false },
+		"orderBy": { "type": "string", "enum": [ "", "price_asc", "price_desc" ], "default": "" },
+		"limit": { "type": "integer", "default": 6 },
+		"columns": { "type": "integer", "default": 3 },
+		"headingLevel": { "type": "integer", "enum": [ 2, 3, 4 ], "default": 3 },
+		"showViewAll": { "type": "boolean", "default": false }
+	},
+	"supports": {
+		"html": false,
+		"anchor": true,
+		"align": [ "wide", "full" ],
+		"spacing": { "margin": true }
+	},
+	"example": {
+		"attributes": { "limit": 2, "columns": 2 }
+	},
+	"editorScript": "file:./index.js",
+	"editorStyle": "wptb-block-editor",
+	"style": "wptb-frontend"
+}

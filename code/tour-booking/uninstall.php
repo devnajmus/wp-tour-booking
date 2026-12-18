@@ -29,9 +29,11 @@ foreach ( $wptb_term_ids as $wptb_term_id ) {
 
 \TourBooking\Install\Schema::drop();
 
-foreach ( array( 'wptb_delete_data_on_uninstall', 'wptb_currency', 'wptb_rate_limit' ) as $wptb_option ) {
+foreach ( array( 'wptb_delete_data_on_uninstall', 'wptb_currency', 'wptb_rate_limit', 'wptb_lookup_needs_rebuild' ) as $wptb_option ) {
 	delete_option( $wptb_option );
 }
+
+wp_clear_scheduled_hook( 'wptb_lookup_rebuild' );
 
 foreach ( wp_roles()->role_objects as $wptb_role ) {
 	$wptb_role->remove_cap( 'manage_tour_bookings' );
