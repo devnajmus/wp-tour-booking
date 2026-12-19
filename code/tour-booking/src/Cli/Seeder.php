@@ -31,6 +31,8 @@ final class Seeder {
 		'bookings'     => 0,
 		'skipped'      => 0,
 		'images'       => 0,
+		'customers'    => 0,
+		'orders'       => 0,
 	);
 
 	/** Marks attachments created by the seeder (so --reset can remove them). */
@@ -102,6 +104,18 @@ final class Seeder {
 			}
 			foreach ( (array) ( $data['bookings'] ?? array() ) as $booking ) {
 				$this->booking( (array) $booking, $tour_ids, (array) ( $data['tours'] ?? array() ) );
+			}
+			// Task 2: demo customers and WooCommerce orders (only when WooCommerce is active).
+			if ( ! empty( $data['customers'] ) || ! empty( $data['orders'] ) ) {
+				$tours = (array) ( $data['tours'] ?? array() );
+				$shop  = ( new ShopSeeder( $this->plugin ) )->seed(
+					(array) ( $data['customers'] ?? array() ),
+					(array) ( $data['orders'] ?? array() ),
+					fn( string $slug, int $index ) => $this->find_departure( $slug, $index, $tour_ids, $tours )
+				);
+				$this->stats['customers'] += $shop['customers'];
+				$this->stats['orders']    += $shop['orders'];
+				$this->stats['skipped']   += $shop['skipped'];
 			}
 		} finally {
 			remove_filter( 'wptb_send_emails', '__return_false' );
@@ -268,6 +282,23 @@ final class Seeder {
 			$service->cancel( $result->booking->id );
 		}
 		++$this->stats['bookings'];
+	}
+
+	/**
+	 * The departure a fixture refers to: tour slug + index into that tour's departures.
+	 *
+	 * @param array<string,int> $tour_ids
+	 * @param array<int,mixed>  $tours
+	 */
+	private function find_departure( string $slug, int $index, array $tour_ids, array $tours ): ?\TourBooking\Tours\Departure {
+		foreach ( $tours as $tour ) {
+			$tour = (array) $tour;
+			if ( $tour['slug'] === $slug && isset( $tour['departures'][ $index ], $tour_ids[ $slug ] ) ) {
+				[ $date, $time ] = $this->slot( (array) $tour['departures'][ $index ] );
+				return $this->plugin->departures()->find_slot( $tour_ids[ $slug ], $date, $time );
+			}
+		}
+		return null;
 	}
 
 	/** @return array{0:string,1:string} Site-local date and time for a fixture slot. */

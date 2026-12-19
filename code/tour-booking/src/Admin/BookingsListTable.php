@@ -150,7 +150,25 @@ final class BookingsListTable extends \WP_List_Table {
 
 	protected function column_status( $item ): string {
 		$status = BookingStatus::tryFrom( $item->status );
-		return sprintf( '<span class="wptb-status wptb-status--%s">%s</span>', esc_attr( $item->status ), esc_html( $status ? $status->label() : $item->status ) );
+		$html   = sprintf( '<span class="wptb-status wptb-status--%s">%s</span>', esc_attr( $item->status ), esc_html( $status ? $status->label() : $item->status ) );
+
+		if ( BookingStatus::Held === $status && ! empty( $item->expires_at ) ) {
+			/* translators: %s: time the seat hold expires */
+			$html .= '<br><span class="description">' . esc_html( sprintf( __( 'Hold until %s', 'tour-booking' ), (string) get_date_from_gmt( $item->expires_at, get_option( 'time_format' ) ) ) ) . '</span>';
+		}
+		if ( ! empty( $item->cancel_reason ) && in_array( $status, array( BookingStatus::Cancelled, BookingStatus::Expired ), true ) ) {
+			$html .= '<br><span class="description">' . esc_html( str_replace( '_', ' ', (string) $item->cancel_reason ) ) . '</span>';
+		}
+		if ( ! empty( $item->order_id ) ) {
+			$order = function_exists( 'wc_get_order' ) ? wc_get_order( (int) $item->order_id ) : null;
+			/* translators: %d: WooCommerce order number */
+			$label = sprintf( __( 'Order #%s', 'tour-booking' ), $order ? $order->get_order_number() : (int) $item->order_id );
+			$html .= '<br>' . ( $order ? sprintf( '<a href="%s">%s</a>', esc_url( $order->get_edit_order_url() ), esc_html( $label ) ) : esc_html( $label ) );
+		}
+		if ( ! empty( $item->refund_state ) && in_array( $item->refund_state, array( 'failed', 'due' ), true ) ) {
+			$html .='<br><strong class="wptb-refund-failed">' . esc_html( 'due' === $item->refund_state ? __( 'Paid without seats: refund or rebook', 'tour-booking' ) : __( 'Refund failed: refund manually', 'tour-booking' ) ) . '</strong>';
+		}
+		return $html;
 	}
 
 	protected function column_actions( $item ): string {
@@ -159,7 +177,7 @@ final class BookingsListTable extends \WP_List_Table {
 			return '';
 		}
 		$buttons = '';
-		if ( $status->can_transition_to( BookingStatus::Confirmed ) ) {
+		if ( BookingStatus::Pending === $status ) { // Held bookings are confirmed by their payment, never by hand.
 			$buttons .= sprintf( '<button type="submit" class="button button-small button-primary" name="wptb_row_action" value="confirm:%d">%s</button> ', (int) $item->id, esc_html__( 'Confirm', 'tour-booking' ) );
 		}
 		if ( $status->can_transition_to( BookingStatus::Cancelled ) ) {

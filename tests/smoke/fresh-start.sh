@@ -77,11 +77,11 @@ for path in / /tours/ /tours/lisbon-old-town-walk/ /wp-login.php; do
 	[[ "$code" == "200" ]] && pass "GET ${path} -> 200" || fail "GET ${path} -> ${code}"
 done
 wpcli plugin is-active tour-booking && pass "plugin active" || fail "plugin not active"
-[[ "$(wpcli option get wptb_db_version)" == "1.1.0" ]] && pass "schema version 1.1.0" || fail "schema version: $(wpcli option get wptb_db_version)"
+[[ "$(wpcli option get wptb_db_version)" == "1.2.0" ]] && pass "schema version 1.2.0" || fail "schema version: $(wpcli option get wptb_db_version)"
 tours=$(wpcli post list --post_type=wptb_tour --format=count)
 bookings=$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings" --skip-column-names)
 [[ "$tours" == "10" ]] && pass "10 tours seeded" || fail "tours seeded: ${tours}"
-[[ "$bookings" == "7" ]] && pass "7 bookings seeded" || fail "bookings seeded: ${bookings}"
+[[ "$bookings" == "14" ]] && pass "14 bookings seeded (7 requests + 7 paid-flow demo orders)" || fail "bookings seeded: ${bookings}"
 [[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_tour_lookup" --skip-column-names)" == "10" ]] && pass "price lookup table backfilled (10 rows)" || fail "price lookup table not filled"
 reconcile=$(wpcli tour-booking reconcile)
 grep -q 'All seat counters are consistent' <<<"$reconcile" && grep -q 'lookup table matches every tour price' <<<"$reconcile" && pass "reconcile: seat counters and price lookup consistent" || fail "reconcile reported drift"
@@ -117,11 +117,40 @@ r=$(curl -s "http://localhost:${port}/tours/?tour_dest=atlantis&tour_min=abc")
 r=$(curl -s "http://localhost:${port}/tours/")
 [[ $(cards "$r") -eq 10 ]] && ! grep -q 'noindex' <<<"$r" && pass "unfiltered archive: all 10 tours, indexable" || fail "unfiltered archive changed"
 
+echo "5b. WooCommerce payments (Task 2)"
+[[ "$(wpcli option get woocommerce_coming_soon)" == "no" ]] && ! grep -q 'woocommerce-coming-soon' <<<"$(curl -s "http://localhost:${port}/tours/")" && pass "store is public (not in WooCommerce coming-soon mode)" || fail "site shows WooCommerce coming-soon page"
+[[ -n "$(wpcli option get docker_setup_completed)" && -z "$(wpcli option get docker_setup_running)" ]] && pass "provisioning marked complete (cron service released)" || fail "provisioning markers wrong"
+wpcli plugin is-active woocommerce && [[ "$(wpcli plugin get woocommerce --field=version)" == "11.4.1" ]] && pass "WooCommerce 11.4.1 installed and active" || fail "WooCommerce: $(wpcli plugin get woocommerce --field=version)"
+[[ "$(wpcli option get woocommerce_custom_orders_table_enabled)$(wpcli option get woocommerce_custom_orders_table_data_sync_enabled)" == "yesno" ]] && pass "HPOS authoritative, sync off" || fail "HPOS options wrong"
+[[ "$(wpcli eval '$c = wc_get_container()->get(\Automattic\WooCommerce\Internal\Features\FeaturesController::class)->get_compatible_plugins_for_feature("custom_order_tables", true, true); echo count($c["incompatible"]) . "/" . (in_array("tour-booking/tour-booking.php", $c["compatible"], true) ? "declared" : "undeclared");')" == "0/declared" ]] && pass "tour-booking declares HPOS compatibility; no incompatible plugins" || fail "HPOS compatibility check failed"
+[[ "$(wpcli eval 'foreach (["cart","checkout","myaccount"] as $p) { echo "publish" === get_post_status(wc_get_page_id($p)) ? "ok " : "missing "; }')" == "ok ok ok " ]] && pass "cart, checkout and account pages exist" || fail "WooCommerce pages missing"
+[[ "$(wpcli eval '$p = wc_get_product(\TourBooking\Commerce\TourProduct::id()); echo $p ? $p->get_catalog_visibility() . "/" . ($p->is_virtual() ? "virtual" : "physical") : "none";')" == "hidden/virtual" ]] && pass "hidden virtual booking product exists" || fail "booking product missing or visible"
+[[ "$(wpcli option get wptb_payments)" == "1" ]] && pass "paid booking flow switched on" || fail "wptb_payments not on"
+[[ "$(wpcli eval 'echo implode(",", array_keys(WC()->payment_gateways()->get_available_payment_gateways()));')" == "wptb_test" ]] && pass "only the local test gateway is available" || fail "unexpected gateways"
+[[ "$(MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -e WPTB_DEV_GATEWAY=0 --entrypoint wp setup --path=/var/www/html eval 'echo function_exists("wptb_dev_gateway_signature") || isset(WC()->payment_gateways()->payment_gateways()["wptb_test"]) ? "loaded" : "off";' 2>/dev/null)" == "off" ]] && pass "test gateway does not load at all without WPTB_DEV_GATEWAY=1" || fail "test gateway (partly) loads without its switch"
+[[ "$(docker compose ps cron --format '{{.State}}')" == "running" ]] && pass "cron sidecar running" || fail "cron sidecar not running"
+[[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings WHERE order_id IS NOT NULL" --skip-column-names)" == "7" ]] && pass "7 demo orders linked to bookings" || fail "demo orders not linked"
+grep -q 'Bookings and WooCommerce orders are consistent' <<<"$(wpcli tour-booking reconcile)" && pass "reconcile: bookings and orders consistent" || fail "reconcile reported order problems"
+grep -q 'Continue to payment' <<<"$(curl -s "http://localhost:${port}/tours/florence-uffizi/")" && pass "tour page offers the paid flow" || fail "tour page not in payment mode"
+grep -q 'woocommerce-form-login' <<<"$(curl -s "http://localhost:${port}/my-account/bookings/")" && pass "anonymous My Account > Bookings shows the login form" || fail "anonymous bookings page not protected"
+cookie=$(wpcli eval '$u = get_user_by("login", "maria"); $e = time() + 600; $t = WP_Session_Tokens::get_instance($u->ID)->create($e); echo LOGGED_IN_COOKIE . "=" . rawurlencode(wp_generate_auth_cookie($u->ID, $e, "logged_in", $t));')
+mine=$(curl -s -H "Cookie: ${cookie}" "http://localhost:${port}/my-account/bookings/")
+[[ $(grep -o 'class="wptb-account__item' <<<"$mine" | wc -l) -ge 4 ]] && grep -q 'Awaiting payment' <<<"$mine" && pass "demo customer sees their bookings (incl. one awaiting payment)" || fail "demo customer's bookings page wrong"
+unset cookie mine
+sweeper=0
+for _ in 1 2 3 4 5 6; do
+	[[ "$(wpcli action-scheduler action list --hook=wptb_expire_holds --status=pending --format=count 2>/dev/null)" -ge 1 ]] && { sweeper=1; break; }
+	sleep 10
+done
+[[ $sweeper -eq 1 ]] && pass "hold sweeper scheduled (Action Scheduler, run by the cron sidecar)" || fail "hold sweeper not scheduled"
+
 echo "6. provisioning is idempotent"
 bash bin/up.sh >"$log" 2>&1; rc=$?
 [[ $rc -eq 0 ]] && pass "second bin/up.sh exited 0" || fail "second bin/up.sh exited $rc"
 [[ "$(wpcli post list --post_type=wptb_tour --format=count)" == "$tours" ]] && pass "tour count unchanged" || fail "tour count changed"
 [[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings" --skip-column-names)" == "$bookings" ]] && pass "booking count unchanged" || fail "booking count changed"
+[[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wc_orders WHERE type = 'shop_order'" --skip-column-names)" == "7" ]] && pass "demo order count unchanged (7)" || fail "demo orders duplicated"
+[[ "$(wpcli eval 'echo count(wc_get_products(["status" => "any", "limit" => -1, "return" => "ids"]));')" == "1" ]] && pass "still exactly one booking product" || fail "booking product duplicated"
 
 echo "7. setup fails fast and loudly when the database is down"
 docker compose stop db >/dev/null 2>&1

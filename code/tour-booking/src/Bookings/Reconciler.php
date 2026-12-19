@@ -22,16 +22,16 @@ final class Reconciler {
 		$departures = Db::table( 'departures' );
 		$bookings   = Db::table( 'bookings' );
 		$holding    = BookingStatus::seat_holding_values();
+		$in         = implode( ', ', array_fill( 0, count( $holding ), '%s' ) );
 
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT d.id, d.seats_reserved, d.capacity, COALESCE(SUM(b.seats), 0) AS actual
 				 FROM {$departures} d
-				 LEFT JOIN {$bookings} b ON b.departure_id = d.id AND b.status IN (%s, %s)
+				 LEFT JOIN {$bookings} b ON b.departure_id = d.id AND b.status IN ({$in})
 				 GROUP BY d.id, d.seats_reserved, d.capacity
 				 HAVING d.seats_reserved <> actual",
-				$holding[0],
-				$holding[1]
+				$holding
 			) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		);
 

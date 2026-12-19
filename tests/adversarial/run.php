@@ -91,6 +91,139 @@ function http_get( string $path ): string {
 	return $body;
 }
 
+/**
+ * Requests in parallel, with cookies and headers.
+ * Each spec: [ method, path, body (array = form, string = JSON), cookies (name => value), headers ].
+ * Returns per spec: code, location, args (location query), body, cookies (Set-Cookie), headers.
+ */
+function req_parallel( array $specs ): array {
+	global $base, $host;
+	$mh      = curl_multi_init();
+	$handles = array();
+	$heads   = array();
+	foreach ( $specs as $i => $spec ) {
+		[ $method, $path ] = $spec;
+		$body              = $spec[2] ?? array();
+		$cookies           = $spec[3] ?? array();
+		$headers           = array_merge( array( 'Host: ' . $host ), $spec[4] ?? array() );
+		if ( is_string( $body ) ) {
+			$headers[] = 'Content-Type: application/json';
+		}
+		if ( $cookies ) {
+			$headers[] = 'Cookie: ' . implode( '; ', array_map( static fn( $k, $v ) => $k . '=' . $v, array_keys( $cookies ), $cookies ) );
+		}
+		$heads[ $i ] = array();
+		$ch          = curl_init( $base . $path );
+		curl_setopt_array(
+			$ch,
+			array(
+				CURLOPT_CUSTOMREQUEST  => $method,
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_FOLLOWLOCATION => false,
+				CURLOPT_HTTPHEADER     => $headers,
+				CURLOPT_TIMEOUT        => 90,
+				CURLOPT_HEADERFUNCTION => static function ( $ch, $line ) use ( &$heads, $i ) {
+					$heads[ $i ][] = trim( $line );
+					return strlen( $line );
+				},
+			)
+		);
+		if ( 'GET' !== $method ) {
+			curl_setopt( $ch, CURLOPT_POSTFIELDS, is_string( $body ) ? $body : http_build_query( $body ) );
+		}
+		curl_multi_add_handle( $mh, $ch );
+		$handles[ $i ] = $ch;
+	}
+	do {
+		$status = curl_multi_exec( $mh, $running );
+		if ( $running ) {
+			curl_multi_select( $mh, 1.0 );
+		}
+	} while ( $running && CURLM_OK === $status );
+
+	$out = array();
+	foreach ( $handles as $i => $ch ) {
+		$location = (string) curl_getinfo( $ch, CURLINFO_REDIRECT_URL );
+		parse_str( (string) parse_url( $location, PHP_URL_QUERY ), $args );
+		$set_cookies = array();
+		$headers     = array();
+		foreach ( $heads[ $i ] as $line ) {
+			if ( preg_match( '/^Set-Cookie:\s*([^=;]+)=([^;]*)/i', $line, $m ) ) {
+				$set_cookies[ $m[1] ] = $m[2];
+			} elseif ( str_contains( $line, ':' ) ) {
+				[ $name, $value ]                    = explode( ':', $line, 2 );
+				$headers[ strtolower( trim( $name ) ) ] = trim( $value );
+			}
+		}
+		$out[ $i ] = array(
+			'code'     => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+			'location' => $location,
+			'args'     => $args,
+			'body'     => (string) curl_multi_getcontent( $ch ),
+			'cookies'  => $set_cookies,
+			'headers'  => $headers,
+		);
+		curl_multi_remove_handle( $mh, $ch );
+		curl_close( $ch );
+	}
+	curl_multi_close( $mh );
+	return $out;
+}
+
+function req( string $method, string $path, $body = array(), array $cookies = array(), array $headers = array() ): array {
+	return req_parallel( array( array( $method, $path, $body, $cookies, $headers ) ) )[0];
+}
+
+/** Start WP-CLI `eval` processes without waiting; collect with procs_wait(). */
+function procs_start( string $code, int $n ): array {
+	$procs = array();
+	for ( $i = 0; $i < $n; $i++ ) {
+		$pipes   = array();
+		$proc    = proc_open( array( 'wp', '--allow-root', '--path=/var/www/html', 'eval', $code ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+		$procs[] = array( $proc, $pipes );
+	}
+	return $procs;
+}
+
+function procs_wait( array $procs ): array {
+	$out = array();
+	foreach ( $procs as [ $proc, $pipes ] ) {
+		$out[] = trim( stream_get_contents( $pipes[1] ) . ' ' . stream_get_contents( $pipes[2] ) );
+		proc_close( $proc );
+	}
+	return $out;
+}
+
+/** A logged-in browser session for $user_id: cookies plus a way to mint that session's nonces. */
+function session_for( int $user_id, bool $admin = false ): array {
+	$expiration = time() + HOUR_IN_SECONDS;
+	$token      = WP_Session_Tokens::get_instance( $user_id )->create( $expiration );
+	$logged_in  = wp_generate_auth_cookie( $user_id, $expiration, 'logged_in', $token );
+	$cookies    = array( LOGGED_IN_COOKIE => rawurlencode( $logged_in ) );
+	if ( $admin ) {
+		$cookies[ AUTH_COOKIE ] = rawurlencode( wp_generate_auth_cookie( $user_id, $expiration, 'auth', $token ) );
+	}
+	return array(
+		'user'    => $user_id,
+		'raw'     => $logged_in,
+		'cookies' => $cookies,
+	);
+}
+
+function nonce_for( array $session, string $action ): string {
+	$_COOKIE[ LOGGED_IN_COOKIE ] = $session['raw']; // wp_create_nonce() binds to the session token.
+	wp_set_current_user( $session['user'] );
+	$nonce = wp_create_nonce( $action );
+	unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
+	wp_set_current_user( 0 );
+	return $nonce;
+}
+
+function path_of( string $url ): string {
+	$query = (string) parse_url( $url, PHP_URL_QUERY );
+	return (string) parse_url( $url, PHP_URL_PATH ) . ( '' !== $query ? '?' . $query : '' );
+}
+
 function outcome_counts( array $responses ): array {
 	$counts = array();
 	foreach ( $responses as $r ) {
@@ -130,6 +263,11 @@ $count      = static fn( int $departure_id ): int => (int) $wpdb->get_var( $wpdb
 // ---- fixtures -----------------------------------------------------------------------
 $previous_rate_limit = get_option( 'wptb_rate_limit', null );
 update_option( 'wptb_rate_limit', 0 ); // Concurrency scenarios come from one IP; rate limiting is tested separately.
+// Scenarios A-I exercise the Task 0 request flow (no payment); J switches payments on.
+$previous_payments = get_option( 'wptb_payments', null );
+update_option( 'wptb_payments', '0' );
+$created_orders = array();
+$created_users  = array();
 
 $tour_id = wp_insert_post(
 	array(
@@ -299,6 +437,215 @@ try {
 	check( 'a cancellation puts it back in the results', str_contains( $body, esc_html( $title ) ) );
 	check( 'search cards link to the searched departure', str_contains( $body, 'wptb_departure=' . $search_dep ) );
 
+	// J. Payments (WooCommerce) -------------------------------------------------------------
+	echo "\nJ. payments: holds, checkout, gateway callbacks, refunds and customer access\n";
+	update_option( 'wptb_payments', '1' );
+	$commerce = $plugin->commerce();
+	if ( ! $commerce || ! \TourBooking\Commerce\Integration::payments_enabled() ) {
+		throw new RuntimeException( 'WooCommerce integration is not active on this site; section J needs it.' );
+	}
+	$table      = Db::table( 'bookings' );
+	$checkout   = (string) parse_url( wc_get_checkout_url(), PHP_URL_PATH );
+	$to_pay     = static fn( array $r ): bool => 303 === $r['code'] && str_starts_with( (string) parse_url( $r['location'], PHP_URL_PATH ), $checkout );
+	$booking_of = static fn( int $departure_id ): ?object => $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE departure_id = %d ORDER BY id LIMIT 1", $departure_id ) ); // phpcs:ignore
+	$fresh      = static fn( int $id ) => $plugin->bookings()->find( $id );
+	// This process caches orders, notes and queries in memory while other processes (HTTP
+	// requests, workers) change them: read the stored state. Non-persistent cache, test only.
+	$order      = static function ( int $id ): \WC_Order {
+		wp_cache_flush();
+		return \TourBooking\Commerce\OrderSync::fresh_order( $id );
+	};
+	$notes      = static function ( int $order_id, string $needle ): int {
+		wp_cache_flush();
+		return count( array_filter( wc_get_order_notes( array( 'order_id' => $order_id ) ), static fn( $n ) => str_contains( wp_strip_all_tags( $n->content ), $needle ) ) );
+	};
+	$mailpit    = static function ( string $subject ): int {
+		$json = json_decode( (string) @file_get_contents( 'http://mailpit:8025/api/v1/search?query=' . rawurlencode( 'subject:"' . $subject . '"' ) ), true ); // phpcs:ignore
+		return (int) ( $json['messages_count'] ?? -1 );
+	};
+	$mailpit_query = static function ( string $query ): int {
+		$json = json_decode( (string) @file_get_contents( 'http://mailpit:8025/api/v1/search?query=' . rawurlencode( $query ) ), true ); // phpcs:ignore
+		return (int) ( $json['messages_count'] ?? -1 );
+	};
+	$signed = static function ( int $order_id, string $event ): array {
+		$key = (string) wc_get_order( $order_id )->get_order_key(); // Same HMAC as the dev gateway's webhook.
+		return array( 'order_id' => $order_id, 'event' => $event, 'signature' => hash_hmac( 'sha256', $order_id . '|' . $event . '|' . $key, wp_salt( 'auth' ) ) );
+	};
+	$customer = static function ( string $tag ) use ( &$created_users ): int {
+		$id = wp_insert_user( array( 'user_login' => 'adv_' . $tag . '_' . wp_generate_password( 6, false, false ), 'user_email' => 'adv.' . $tag . '.' . wp_generate_password( 6, false, false ) . '@example.com', 'user_pass' => wp_generate_password( 24 ), 'role' => 'customer', 'display_name' => 'Adversarial ' . $tag ) );
+		$created_users[] = $id;
+		return $id;
+	};
+	// What checkout does: hold, order with one booking line, then the real linking hook.
+	$shop_order = static function ( int $departure_id, int $user_id, int $seats ) use ( $plugin, $commerce, &$created_orders ): array {
+		$user    = get_userdata( $user_id );
+		$booking = $plugin->bookings()->hold( \TourBooking\Bookings\BookingRequest::for_cart( array( 'idempotency_key' => wp_generate_uuid4(), 'departure_id' => (string) $departure_id, 'seats' => (string) $seats ), $user_id, 'adv' . wp_generate_password( 20, false, false ), $user->display_name, $user->user_email ) )->booking;
+		$order   = wc_create_order( array( 'customer_id' => $user_id ) );
+		$line    = new WC_Order_Item_Product();
+		$line->set_product( wc_get_product( \TourBooking\Commerce\TourProduct::id() ) );
+		$line->set_name( 'Adversarial ' . $booking->booking_ref );
+		$line->set_quantity( 1 );
+		$line->set_subtotal( $booking->total );
+		$line->set_total( $booking->total );
+		$line->add_meta_data( \TourBooking\Commerce\OrderSync::ITEM_META, $booking->id, true );
+		$order->add_item( $line );
+		$order->set_payment_method( 'wptb_test' );
+		$order->set_billing_email( $user->user_email );
+		$order->set_billing_first_name( 'Adversarial' );
+		$order->calculate_totals( false );
+		$order->save();
+		$created_orders[] = $order->get_id();
+		$commerce->orders()->link_order( $order );
+		return array( $plugin->bookings()->find( $booking->id ), wc_get_order( $order->get_id() ) );
+	};
+
+	echo "\nJ1. 30 concurrent holds from 30 browser sessions for 5 seats\n";
+	$dep       = $mk_dep( '13:00:00', 5 );
+	$responses = req_parallel( array_map( static fn() => array( 'POST', '/wp-admin/admin-post.php', form( $dep ) ), range( 1, 30 ) ) );
+	$sent      = count( array_filter( $responses, $to_pay ) );
+	$sold_out  = count( array_filter( $responses, static fn( $r ) => 'sold_out' === ( $r['args']['wptb_error'] ?? '' ) ) );
+	$held      = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE departure_id = %d AND status = 'held' AND expires_at IS NOT NULL", $dep ) ); // phpcs:ignore
+	check( 'exactly 5 seats held by 5 bookings', 5 === $seats( $dep ) && 5 === $count( $dep ), 'seats=' . $seats( $dep ) . ' bookings=' . $count( $dep ) );
+	check( 'all 5 are expiring holds (status held)', 5 === $held );
+	check( '5 sent to checkout, 25 told sold out', 5 === $sent && 25 === $sold_out, "checkout={$sent} sold_out={$sold_out}" );
+
+	echo "\nJ2. 20 identical submissions in one browser session\n";
+	$dep   = $mk_dep( '14:00:00', 50 );
+	$warm  = req( 'POST', '/wp-admin/admin-post.php', form( $mk_dep( '14:30:00', 50 ) ) );
+	$jar   = array_filter( $warm['cookies'], static fn( $v, $k ) => str_starts_with( $k, 'wp_woocommerce_session_' ) || str_starts_with( $k, 'woocommerce_' ), ARRAY_FILTER_USE_BOTH );
+	check( 'setup: the shop issued a session cookie', $to_pay( $warm ) && (bool) array_filter( array_keys( $jar ), static fn( $k ) => str_starts_with( $k, 'wp_woocommerce_session_' ) ) );
+	$body      = form( $dep, array( 'seats' => '2' ) );
+	$responses = req_parallel( array_fill( 0, 20, array( 'POST', '/wp-admin/admin-post.php', $body, $jar ) ) );
+	$sent      = count( array_filter( $responses, $to_pay ) );
+	check( 'exactly 1 booking, 2 seats', 1 === $count( $dep ) && 2 === $seats( $dep ), 'bookings=' . $count( $dep ) . ' seats=' . $seats( $dep ) );
+	check( 'every submission lands on checkout', 20 === $sent, fmt( array_count_values( array_map( static fn( $r ) => $to_pay( $r ) ? 'checkout' : ( $r['args']['wptb_error'] ?? 'http_' . $r['code'] ), $responses ) ) ) );
+	$ref   = (string) ( $booking_of( $dep )->booking_ref ?? '' );
+	$cart  = req( 'GET', '/wp-json/wc/store/v1/cart', array(), $jar );
+	$items = (array) ( json_decode( $cart['body'], true )['items'] ?? array() );
+	$lines = array_values( array_filter( $items, static fn( $i ) => str_contains( (string) wp_json_encode( $i ), $ref ) ) );
+	check( 'the cart holds that booking exactly once', '' !== $ref && 1 === count( $lines ), count( $items ) . ' cart line(s)' );
+
+	echo "\nJ3. Store API tampering with that cart\n";
+	$nonce   = $cart['headers']['nonce'] ?? '';
+	$api     = array( 'Nonce: ' . $nonce );
+	$add     = req( 'POST', '/wp-json/wc/store/v1/cart/add-item', (string) wp_json_encode( array( 'id' => \TourBooking\Commerce\TourProduct::id(), 'quantity' => 1 ) ), $jar, $api );
+	check( 'adding the booking product directly is refused', $add['code'] >= 400, 'HTTP ' . $add['code'] );
+	$key = (string) ( $lines[0]['key'] ?? '' );
+	req( 'POST', '/wp-json/wc/store/v1/cart/update-item', (string) wp_json_encode( array( 'key' => $key, 'quantity' => 5 ) ), $jar, $api );
+	req( 'GET', '/?add-to-cart=' . \TourBooking\Commerce\TourProduct::id(), array(), $jar );
+	$after = (array) ( json_decode( req( 'GET', '/wp-json/wc/store/v1/cart', array(), $jar )['body'], true )['items'] ?? array() );
+	$line  = array_values( array_filter( $after, static fn( $i ) => ( $i['key'] ?? '' ) === $key ) )[0] ?? array();
+	$minor = (int) round( 20 * ( 10 ** (int) ( $line['totals']['currency_minor_unit'] ?? 2 ) ) ); // 2 seats x 10.00
+	check( 'cart still has the same lines (nothing added)', count( $after ) === count( $items ), count( $after ) . ' line(s)' );
+	check( 'quantity stays 1 and the price stays the booking total', 1 === (int) ( $line['quantity'] ?? 0 ) && $minor === (int) ( $line['totals']['line_total'] ?? -1 ), 'qty=' . ( $line['quantity'] ?? '?' ) . ' total=' . ( $line['totals']['line_total'] ?? '?' ) );
+
+	echo "\nJ4. 10 parallel signed payment webhooks for one order\n";
+	$dep       = $mk_dep( '15:00:00', 10 );
+	[ $b, $o ] = $shop_order( $dep, $customer( 'payer' ), 2 );
+	$responses = req_parallel( array_fill( 0, 10, array( 'POST', '/?wc-api=wptb_dev_gateway', $signed( $o->get_id(), 'paid' ) ) ) );
+	$b         = $fresh( $b->id );
+	check( 'all webhooks answered 200', 10 === count( array_filter( $responses, static fn( $r ) => 200 === $r['code'] ) ), implode( ',', array_unique( array_map( static fn( $r ) => $r['code'], $responses ) ) ) );
+	check( 'booking confirmed, seats counted once', 'confirmed' === $b->status->value && 2 === $seats( $dep ), $b->status->value . ', seats=' . $seats( $dep ) );
+	check( 'exactly one "confirmed (paid)" order note', 1 === $notes( $o->get_id(), 'confirmed (paid)' ), (string) $notes( $o->get_id(), 'confirmed (paid)' ) );
+	check( 'order is paid', $order( $o->get_id() )->is_paid() );
+	$processing_mails = $notes( $o->get_id(), 'Processing order' );
+	check( 'customer e-mailed once by WooCommerce (duplicate callbacks recognised)', 1 === $processing_mails, "\"Processing order\" e-mails={$processing_mails}" );
+	$forged = req( 'POST', '/?wc-api=wptb_dev_gateway', array_merge( $signed( $o->get_id(), 'failed' ), array( 'signature' => str_repeat( 'a', 64 ) ) ) );
+	check( 'forged webhook refused, order unchanged', 200 !== $forged['code'] && $order( $o->get_id() )->is_paid(), 'HTTP ' . $forged['code'] );
+
+	echo "\nJ5. hold sweeper racing the payment of a lapsed hold\n";
+	[ $b, $o ] = $shop_order( $dep, $customer( 'racer' ), 3 );
+	$wpdb->update( $table, array( 'expires_at' => gmdate( 'Y-m-d H:i:s', time() - 120 ) ), array( 'id' => $b->id ) );
+	$procs     = procs_start( 'echo \TourBooking\Plugin::instance()->bookings()->expire_due( 500 );', 5 );
+	$responses = req_parallel( array_fill( 0, 5, array( 'POST', '/?wc-api=wptb_dev_gateway', $signed( $o->get_id(), 'paid' ) ) ) );
+	procs_wait( $procs );
+	$b = $fresh( $b->id );
+	check( 'paid booking ends confirmed (never expired for good)', 'confirmed' === $b->status->value, $b->status->value );
+	check( 'seats: 2 + 3 held on the departure', 5 === $seats( $dep ), 'seats=' . $seats( $dep ) );
+	check( 'order ends paid, not cancelled by the sweeper', $order( $o->get_id() )->is_paid(), $order( $o->get_id() )->get_status() );
+
+	echo "\nJ6. late payment after the departure sold out\n";
+	$dep       = $mk_dep( '16:00:00', 2 );
+	$late_user = $customer( 'late' );
+	[ $a, $oa ] = $shop_order( $dep, $late_user, 2 );
+	$wpdb->update( $table, array( 'expires_at' => gmdate( 'Y-m-d H:i:s', time() - 120 ) ), array( 'id' => $a->id ) );
+	$plugin->bookings()->expire_due( 500, $dep );
+	$shop_order( $dep, $customer( 'taker' ), 2 ); // Someone else takes the 2 seats.
+	$number    = $order( $oa->get_id() )->get_order_number();
+	$responses = req_parallel( array_fill( 0, 10, array( 'POST', '/?wc-api=wptb_dev_gateway', $signed( $oa->get_id(), 'paid' ) ) ) );
+	$a         = $fresh( $a->id );
+	check( 'late booking stays expired, no overbooking', 'expired' === $a->status->value && 2 === $seats( $dep ), $a->status->value . ', seats=' . $seats( $dep ) );
+	check( 'flagged for refund once (refund_state due)', 'due' === $a->refund_state, (string) $a->refund_state );
+	check( 'order put on hold with one explanatory note', $order( $oa->get_id() )->has_status( 'on-hold' ) && 1 === $notes( $oa->get_id(), 'no longer available' ), $order( $oa->get_id() )->get_status() . ', notes=' . $notes( $oa->get_id(), 'no longer available' ) );
+	$alerts = $mailpit( 'Action needed: paid order #' . $number . ' has no seats' );
+	check( 'admin alerted exactly once', 1 === $alerts, "mails={$alerts}" );
+	// Duplicates that bypass the gateway's own de-duplication: 5 processes call
+	// payment_complete() at once (an on-hold order is payable again in WooCommerce).
+	procs_wait( procs_start( 'wc_get_order( ' . $oa->get_id() . ' )->payment_complete( "adv-dup" );', 5 ) );
+	$to         = 'to:"' . $a->customer_email . '"';
+	$notices    = $mailpit_query( $to . ' subject:"We could not confirm your booking ' . $a->booking_ref . '"' );
+	$processing = $mailpit_query( $to . ' subject:"order has been received"' );
+	check( 'customer told once that a full refund is coming', 1 === $notices, "mails={$notices}" );
+	check( 'customer never sent "order has been received" for it', 0 === $processing, "mails={$processing}" );
+	check( 'still on hold, still one alert and one note', $order( $oa->get_id() )->has_status( 'on-hold' ) && 1 === $mailpit( 'Action needed: paid order #' . $number . ' has no seats' ) && 1 === $notes( $oa->get_id(), 'no longer available' ), $order( $oa->get_id() )->get_status() );
+	$page = req( 'GET', path_of( \TourBooking\Commerce\AccountEndpoint::booking_url( $a->booking_ref ) ), array(), session_for( $late_user )['cookies'] );
+	check( 'My Account shows the refund, never "not charged"', 200 === $page['code'] && str_contains( $page['body'], 'We received your payment' ) && str_contains( $page['body'], 'Refund due' ) && ! str_contains( $page['body'], 'not charged' ), 'HTTP ' . $page['code'] );
+
+	echo "\nJ7. 10 parallel self-cancellations of one paid booking (HTTP, logged in)\n";
+	$dep       = $mk_dep( '17:00:00', 10 );
+	$owner     = $customer( 'owner' );
+	[ $c, $oc ] = $shop_order( $dep, $owner, 3 );
+	$order( $oc->get_id() )->payment_complete( 'adv-' . $oc->get_id() );
+	$session   = session_for( $owner );
+	$url       = path_of( \TourBooking\Commerce\AccountEndpoint::booking_url( $c->booking_ref ) );
+	$cancel    = array( \TourBooking\Commerce\AccountEndpoint::ACTION_FIELD => 'cancel', '_wpnonce' => nonce_for( $session, \TourBooking\Commerce\AccountEndpoint::nonce_action( 'cancel', $c->id ) ) );
+	$responses = req_parallel( array_fill( 0, 10, array( 'POST', $url, $cancel, $session['cookies'] ) ) );
+	$c         = $fresh( $c->id );
+	$refunds   = $order( $oc->get_id() )->get_refunds();
+	check( 'every request answered 303 (POST/redirect/GET)', 10 === count( array_filter( $responses, static fn( $r ) => 303 === $r['code'] ) ) );
+	check( 'cancelled once, seats released once', 'cancelled' === $c->status->value && 0 === $seats( $dep ), $c->status->value . ', seats=' . $seats( $dep ) );
+	check( 'refunded exactly once', 1 === count( $refunds ) && 'done' === $c->refund_state, count( $refunds ) . ' refund(s), state=' . $c->refund_state );
+
+	echo "\nJ8. access control on My Account > Bookings\n";
+	[ $v, $ov ] = $shop_order( $dep, $owner, 1 );
+	$order( $ov->get_id() )->payment_complete( 'adv-' . $ov->get_id() );
+	$victim_url = path_of( \TourBooking\Commerce\AccountEndpoint::booking_url( $v->booking_ref ) );
+	$intruder   = session_for( $customer( 'intruder' ) );
+	$foreign    = req( 'GET', $victim_url, array(), $intruder['cookies'] );
+	$missing    = req( 'GET', path_of( \TourBooking\Commerce\AccountEndpoint::booking_url( 'TB-ZZZZZZZZZ' ) ), array(), $intruder['cookies'] );
+	check( "another customer's booking answers 404", 404 === $foreign['code'] && ! str_contains( $foreign['body'], 'Adversarial owner' ), 'HTTP ' . $foreign['code'] );
+	check( 'same answer as a booking that does not exist (no oracle)', $missing['code'] === $foreign['code'] );
+	$steal = array( \TourBooking\Commerce\AccountEndpoint::ACTION_FIELD => 'cancel', '_wpnonce' => nonce_for( $intruder, \TourBooking\Commerce\AccountEndpoint::nonce_action( 'cancel', $v->id ) ) );
+	req( 'POST', $victim_url, $steal, $intruder['cookies'] );
+	check( "intruder's valid-nonce cancel changes nothing", 'confirmed' === $fresh( $v->id )->status->value );
+	$anon = req( 'GET', $victim_url );
+	check( 'anonymous visitor gets the login form, no booking data', str_contains( $anon['body'], 'woocommerce-form-login' ) && ! str_contains( $anon['body'], 'Free cancellation' ) );
+	$owner_session = session_for( $owner );
+	req( 'POST', $victim_url, array( \TourBooking\Commerce\AccountEndpoint::ACTION_FIELD => 'cancel', '_wpnonce' => 'deadbeef00' ), $owner_session['cookies'] );
+	req( 'POST', $victim_url, array( \TourBooking\Commerce\AccountEndpoint::ACTION_FIELD => 'cancel' ), $owner_session['cookies'] );
+	$owner_nonce = nonce_for( $owner_session, \TourBooking\Commerce\AccountEndpoint::nonce_action( 'cancel', $v->id ) );
+	req( 'GET', $victim_url . '?' . http_build_query( array( \TourBooking\Commerce\AccountEndpoint::ACTION_FIELD => 'cancel', '_wpnonce' => $owner_nonce ) ), array(), $owner_session['cookies'] );
+	check( 'forged, missing-nonce and GET cancels by the owner change nothing', 'confirmed' === $fresh( $v->id )->status->value );
+	check( 'owner still sees the booking', 200 === req( 'GET', $victim_url, array(), $owner_session['cookies'] )['code'] );
+
+	echo "\nJ9. script injection through customer data\n";
+	$xss = '<script>alert("wptb")</script>"><img src=x onerror=alert(2)>';
+	$wpdb->update( $table, array( 'customer_name' => 'Eve ' . $xss, 'notes' => $xss ), array( 'id' => $v->id ) ); // Worst case: bypasses input sanitising.
+	$admins = get_users( array( 'role' => 'administrator', 'number' => 1, 'fields' => 'ID' ) );
+	$admin  = session_for( (int) $admins[0], true );
+	$list   = req( 'GET', '/wp-admin/edit.php?post_type=' . TourPostType::POST_TYPE . '&page=wptb-bookings&s=' . rawurlencode( $v->booking_ref ), array(), $admin['cookies'] );
+	$mine   = req( 'GET', $victim_url, array(), $owner_session['cookies'] );
+	check( 'admin bookings list renders it escaped', 200 === $list['code'] && str_contains( $list['body'], $v->booking_ref ) && ! str_contains( $list['body'], '<script>alert("wptb")' ) && ! str_contains( $list['body'], 'onerror=alert(2)>' ), 'HTTP ' . $list['code'] );
+	check( 'My Account renders it escaped', 200 === $mine['code'] && ! str_contains( $mine['body'], '<script>alert("wptb")' ) && ! str_contains( $mine['body'], 'onerror=alert(2)>' ) );
+
+	echo "\nJ10. booking/order consistency for everything above\n";
+	$ours     = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT b.id FROM {$table} b JOIN " . Db::table( 'departures' ) . ' d ON d.id = b.departure_id WHERE d.tour_id = %d', $tour_id ) ) ); // phpcs:ignore
+	$problems = array_filter( $commerce->reconciler()->problems(), static fn( $p ) => in_array( (int) $p['booking_id'], $ours, true ) );
+	$expected = array_filter( $problems, static fn( $p ) => (int) $p['booking_id'] === $a->id );
+	$other    = array_diff_key( $problems, $expected );
+	check( 'only the late-paid booking is reported (refund due)', count( $expected ) >= 1 && ! $other, $other ? wp_json_encode( array_values( $other ) ) : count( $expected ) . ' expected report(s)' );
+	update_option( 'wptb_payments', '0' );
+
 	// H. Global invariant -----------------------------------------------------------------
 	echo "\nH. inventory invariant after all attacks\n";
 	$drift = ( new \TourBooking\Bookings\Reconciler() )->drift();
@@ -310,6 +657,22 @@ try {
 	$exit = 1;
 } finally {
 	// ---- cleanup: only what this run created --------------------------------------------
+	foreach ( array_unique( $created_orders ) as $order_id ) {
+		$order = wc_get_order( $order_id );
+		if ( $order ) {
+			foreach ( $order->get_refunds() as $refund ) {
+				$refund->delete( true );
+			}
+			$order->delete( true );
+		}
+	}
+	if ( $created_users ) {
+		require_once ABSPATH . 'wp-admin/includes/user.php';
+		foreach ( $created_users as $user_id ) {
+			wp_delete_user( $user_id );
+		}
+	}
+	null === $previous_payments ? delete_option( 'wptb_payments' ) : update_option( 'wptb_payments', $previous_payments );
 	$dep_ids = $wpdb->get_col( $wpdb->prepare( 'SELECT id FROM ' . Db::table( 'departures' ) . ' WHERE tour_id = %d', $tour_id ) );
 	if ( $dep_ids ) {
 		$in = implode( ',', array_map( 'intval', $dep_ids ) );

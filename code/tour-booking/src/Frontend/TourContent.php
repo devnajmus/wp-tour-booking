@@ -124,6 +124,9 @@ final class TourContent {
 			'values'          => $values,
 			'action_url'      => admin_url( 'admin-post.php' ),
 			'idempotency_key' => wp_generate_uuid4(),
+			// Task 2: pay through WooCommerce (date + travellers here, contact details at checkout).
+			'payments'        => \TourBooking\Commerce\Integration::payments_enabled(),
+			'hold_minutes'    => $this->bookings->hold_minutes(),
 		);
 
 		$args['booking_form'] = Templates::render( 'booking-form', $args );
@@ -156,6 +159,7 @@ final class TourContent {
 			'sold_out'           => __( 'Sorry, there are not enough seats left on that departure.', 'tour-booking' ),
 			'duplicate_conflict' => __( 'This form was already used for another booking. Please reload the page and try again.', 'tour-booking' ),
 			'storage_failure'    => __( 'Something went wrong while saving your booking. Nothing was booked - please try again.', 'tour-booking' ),
+			'hold_expired'       => __( 'Your earlier seat hold has expired or was already used. Please choose your date again.', 'tour-booking' ),
 		);
 		return $messages[ $code ] ?? $messages['rejected'];
 	}

@@ -49,8 +49,12 @@ final class ReconcilerAndSeederTest extends TestCase {
 
 		$this->assertSame( 10, $first['tours'] );
 		$this->assertSame( count( $fixture['bookings'] ), $first['bookings'] );
-		$this->assertSame( 0, $second['tours'] + $second['departures'] + $second['bookings'] );
-		$this->assertSame( count( $fixture['bookings'] ), $second['skipped'] );
+		$this->assertSame( 0, $second['tours'] + $second['departures'] + $second['bookings'] + $second['customers'] + $second['orders'] );
+		// With WooCommerce the demo customers and orders are seeded too (and skipped on the re-run).
+		$shop_orders = Plugin::instance()->commerce() ? count( $fixture['orders'] ) : 0;
+		$this->assertSame( $shop_orders, $first['orders'] );
+		$this->assertSame( $shop_orders ? count( $fixture['customers'] ) : 0, $first['customers'] );
+		$this->assertSame( count( $fixture['bookings'] ) + $shop_orders, $second['skipped'] );
 		$this->assertSame( array(), ( new Reconciler() )->drift(), 'seeded counters match bookings' );
 		$this->assertCount( 0, $this->mails, 'seeding sends no e-mails' );
 	}

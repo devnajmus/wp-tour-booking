@@ -17,6 +17,7 @@ if ( ! getenv( 'WP_PHPUNIT__TESTS_CONFIG' ) || ! is_readable( getenv( 'WP_PHPUNI
 
 require_once $wptb_root . '/vendor/yoast/phpunit-polyfills/phpunitpolyfills-autoload.php';
 require_once $wptb_tests_dir . '/includes/functions.php';
+require_once __DIR__ . '/wc-bootstrap.php';
 
 tests_add_filter(
 	'muplugins_loaded',
@@ -42,3 +43,4 @@ tests_add_filter(
 
 require $wptb_tests_dir . '/includes/bootstrap.php';
 require_once __DIR__ . '/TestCase.php';
+require_once __DIR__ . '/WooTestCase.php';

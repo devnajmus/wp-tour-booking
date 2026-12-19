@@ -13,7 +13,10 @@ namespace TourBooking\Frontend;
 
 use TourBooking\Bookings\BookingException;
 use TourBooking\Bookings\BookingService;
+use TourBooking\Bookings\BookingStatus;
 use TourBooking\Bookings\ValidationException;
+use TourBooking\Commerce\CartBridge;
+use TourBooking\Commerce\Integration;
 use TourBooking\Tours\TourPostType;
 
 defined( 'ABSPATH' ) || exit;
@@ -29,7 +32,13 @@ final class BookingFormHandler {
 	private const RATE_LIMIT_WINDOW = 600;
 	private const PREFILL_FIELDS    = array( 'departure_id', 'seats', 'name', 'email', 'phone', 'notes' );
 
-	public function __construct( private BookingService $bookings ) {}
+	public const HOLD_EXPIRED = 'hold_expired';
+
+	/**
+	 * @param CartBridge|null $cart Set when WooCommerce is active. Whether the paid flow is
+	 *                              used is decided per request (Integration::payments_enabled()).
+	 */
+	public function __construct( private BookingService $bookings, private ?CartBridge $cart = null ) {}
 
 	public function register_hooks(): void {
 		add_action( 'admin_post_' . self::ACTION, array( $this, 'handle' ) );
@@ -69,6 +78,10 @@ final class BookingFormHandler {
 			return $this->error_url( $return, 'rate_limited' );
 		}
 
+		if ( $this->cart && Integration::payments_enabled() ) {
+			return $this->process_paid( $input, $return );
+		}
+
 		try {
 			$request = \TourBooking\Bookings\BookingRequest::from_input( $input, get_current_user_id() ?: null );
 			$result  = $this->bookings->create( $request );
@@ -89,6 +102,41 @@ final class BookingFormHandler {
 			),
 			get_permalink( $booking->tour_id )
 		) . '#wptb-booking';
+	}
+
+	/**
+	 * Paid flow (Task 2): hold the seats, put the hold in the WooCommerce cart and send the
+	 * customer to checkout. The same idempotency key and session always lead to the same
+	 * hold and the same single cart line (double clicks, refreshes, parallel requests).
+	 *
+	 * @param array<string,mixed> $input
+	 */
+	private function process_paid( array $input, string $return ): string {
+		$cart = $this->cart;
+		try {
+			$user    = wp_get_current_user();
+			$request = \TourBooking\Bookings\BookingRequest::for_cart(
+				$input,
+				$user->exists() ? (int) $user->ID : null,
+				$cart->owner_token(),
+				$user->exists() ? (string) $user->display_name : '',
+				$user->exists() ? (string) $user->user_email : ''
+			);
+			$booking = $this->bookings->hold( $request )->booking;
+			if ( BookingStatus::Held !== $booking->status || ! $cart->owns( $booking ) ) {
+				// Replay of a form whose hold has since expired, been paid or been removed.
+				return $this->error_url( $return, self::HOLD_EXPIRED, $input );
+			}
+			$cart->add_booking( $booking );
+		} catch ( ValidationException $e ) {
+			return $this->error_url( $return, 'validation', $input, array_keys( $e->errors() ) );
+		} catch ( BookingException $e ) {
+			return $this->error_url( $return, $e->error_code(), $input );
+		} catch ( \Throwable $e ) {
+			error_log( '[tour-booking] unexpected booking error: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions
+			return $this->error_url( $return, BookingException::STORAGE_FAILURE, $input );
+		}
+		return wc_get_checkout_url();
 	}
 
 	/** Unforgeable token so a confirmation page cannot be viewed by guessing references. */

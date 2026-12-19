@@ -8,6 +8,10 @@
  * 1.1.0 (Task 1): adds wptb_tour_lookup (indexed tour prices for search) and fills it
  * from post meta; rebuild() is idempotent, so re-running an upgrade is harmless.
  *
+ * 1.2.0 (Task 2): booking columns for WooCommerce payment and seat holds (order link,
+ * hold expiry, payment time, cancel reason, refund state, cart owner). All NULL or
+ * defaulted for existing rows, so Task 0 bookings keep their meaning.
+ *
  * @package TourBooking
  */
 
@@ -20,7 +24,7 @@ defined( 'ABSPATH' ) || exit;
 
 final class Schema {
 
-	public const VERSION        = '1.1.0';
+	public const VERSION        = '1.2.0';
 	public const OPTION         = 'wptb_db_version';
 	public const CHECK_CAPACITY = 'wptb_seats_within_capacity';
 
@@ -82,6 +86,14 @@ final class Schema {
   notes text NULL,
   confirmed_at datetime DEFAULT NULL,
   cancelled_at datetime DEFAULT NULL,
+  order_id bigint(20) unsigned DEFAULT NULL,
+  order_item_id bigint(20) unsigned DEFAULT NULL,
+  expires_at datetime DEFAULT NULL,
+  paid_at datetime DEFAULT NULL,
+  cancel_reason varchar(20) NOT NULL DEFAULT '',
+  refund_state varchar(10) NOT NULL DEFAULT 'none',
+  refund_id bigint(20) unsigned DEFAULT NULL,
+  owner_token varchar(64) NOT NULL DEFAULT '',
   created_at datetime NOT NULL,
   updated_at datetime NOT NULL,
   PRIMARY KEY  (id),
@@ -89,7 +101,9 @@ final class Schema {
   UNIQUE KEY idempotency_key (idempotency_key),
   KEY departure_status (departure_id,status),
   KEY user_id (user_id),
-  KEY customer_email (customer_email)
+  KEY customer_email (customer_email),
+  KEY order_id (order_id),
+  KEY status_expires (status,expires_at)
 ) ENGINE=InnoDB {$collate};",
 			"CREATE TABLE {$lookup} (
   tour_id bigint(20) unsigned NOT NULL,

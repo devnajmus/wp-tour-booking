@@ -1,17 +1,17 @@
 # Tour Booking — WordPress plugin
 
-A custom WordPress plugin for a tour company: tours with scheduled departures, a public booking form and an admin workflow. It is built incrementally over four tasks; this README covers **Task 0 (Foundation)** and **Task 1 (Search and blocks)**.
+A custom WordPress plugin for a tour company: tours with scheduled departures, a public booking form and an admin workflow. It is built incrementally over four tasks; this README covers **Task 0 (Foundation)**, **Task 1 (Search and blocks)** and **Task 2 (WooCommerce payment and My Account bookings)**.
 
 - **How to run:** [RUN.md](RUN.md). In short: `./bin/up.sh`, then http://localhost:8080.
 - **Plugin code:** [`code/tour-booking/`](code/tour-booking)
-- **Tests:** [`tests/`](tests). PHPUnit integration (165 tests), an adversarial HTTP/concurrency suite (37 checks), a fresh-start smoke test (40 checks, in an isolated compose project) and a query benchmark with EXPLAIN plans ([`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)).
+- **Tests:** [`tests/`](tests). PHPUnit integration (212 tests with WooCommerce, run in three configurations), an adversarial HTTP/concurrency suite (76 checks), a fresh-start smoke test (58 checks, in an isolated compose project) and a query benchmark with EXPLAIN plans ([`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)).
 - **Seed data:** [`fixtures/tours.json`](fixtures/tours.json) plus photos in [`fixtures/images/`](fixtures/images), loaded by `wp tour-booking seed`.
 
 | Task | Status |
 |---|---|
 | 0 — Foundation: list tours, take bookings | **Done** (tag `task-0`) |
-| 1 — Search by destination/date/price + Gutenberg block | **Done** (this commit, tag `task-1`) |
-| 2 — WooCommerce payment + "My bookings" | Not started |
+| 1 — Search by destination/date/price + Gutenberg block | **Done** (tag `task-1`) |
+| 2 — WooCommerce payment + "My bookings" | **Done** (this commit, tag `task-2`) |
 | 3 — Supplier availability sync (mock supplier API) | Not started |
 
 ---
@@ -55,6 +55,41 @@ A custom WordPress plugin for a tour company: tours with scheduled departures, a
 - `wp tour-booking reconcile [--fix]` also checks the price lookup table (§5a).
 - `./bin/benchmark.sh` re-measures the search queries and rewrites `tests/perf/RESULTS.md`.
 
+## 1b. What Task 2 delivers
+
+**Customers**
+- **Pay online through WooCommerce.** On a tour page the customer picks a date and travellers and presses *Continue to payment*. Their seats are **held for 15 minutes** and they land on the WooCommerce checkout (Checkout block). The checkout shows the tour, date, travellers, reference and "Seats held until …".
+- **An account is required** for tour orders: checkout creates one (or the customer logs in), so every paid booking has an owner who can manage it.
+- Placing the order extends the hold to **60 minutes** for the payment step. Payment confirms the booking **at that moment**. A declined card keeps the hold, so the customer can retry, until it expires.
+- **My Account › Bookings** (`/my-account/bookings/`) lists upcoming and past/cancelled bookings. A detail page per booking (`/my-account/bookings/TB-…/`) shows reference, tour, date and time, travellers, total, meeting point, order and status:
+  - **Awaiting payment:** a *Pay now* button and the hold's deadline.
+  - **Confirmed, more than 48 hours before departure:** *Cancel this booking*, a confirmation step, then an **automatic full refund** to the original payment method.
+  - **Inside 48 hours:** "contact us".
+  - Refund problems are explained honestly ("our team has been notified").
+  - **Paid, but the seats were gone** (a late payment after the hold expired and the departure sold out): the booking shows *Refund due* and says the payment was received and a full refund is coming; after the refund it shows *Refunded*. It never says "You were not charged", which is shown only for holds that expired unpaid.
+- **A payment that bought no seats is explained by e-mail, once**: "We could not confirm your booking …: you will get a full refund", with the amount and a link to the booking. WooCommerce's "we're processing your order" e-mail is not sent for such an order. A second payment for a booking that already belongs to another order gets a similar "Duplicate payment … full refund" e-mail.
+- The order confirmation, the order page and the e-mails list the booking references and their statuses.
+
+**Admins**
+- The WooCommerce order screen (HPOS) shows a *Tour bookings* panel: reference (linked to the booking), travellers, total, status, and refund problems in red.
+- Order notes record every booking event: confirmed (paid), hold expired, moved to another order, cancelled, refund failed, paid without seats.
+- **Action needed** e-mails: a refund that failed, a payment that arrived after the seats were gone, and a duplicate payment for a booking that already belongs to another order.
+- Cancelling a paid booking in **Tours › Bookings** releases the seats but never moves money. The order gets a "No refund was issued automatically" note.
+- `wp tour-booking reconcile [--fix]` also checks bookings against orders. `wp tour-booking expire-holds` and `wp tour-booking wc-setup` are new.
+
+**Operations**
+- `./bin/up.sh` installs and configures **WooCommerce 11.4.1** automatically:
+  - store settings;
+  - no onboarding or coming-soon mode;
+  - HPOS on, sync off;
+  - pages;
+  - account options;
+  - the booking product;
+  - the local test gateway;
+  - `wptb_payments=1`.
+- A **`cron` service** in Docker Compose runs WP-Cron and Action Scheduler every 60 seconds (`DISABLE_WP_CRON`). In this Docker setup WordPress cannot reach itself over HTTP, so WP-Cron's loopback never fired.
+- **Local test gateway** (dev only, §4a). Demo customers `maria` and `david` have orders in every state (RUN.md).
+
 ## 2. Architecture
 
 ```
@@ -68,19 +103,26 @@ code/tour-booking/
 │   ├── Tours/                  TourPostType (CPT, taxonomy, typed meta), Departure, DepartureRepository, DepartureRules,
 │   │                           SearchCriteria (validated search input), TourSearch (WP_Query clauses), TourLookup (price table)
 │   ├── Bookings/               BookingService (the only place seats move), BookingRepository, BookingStatus,
-│   │                           BookingRequest (validation), Reconciler, exceptions/results
+│   │                           BookingRequest (validation), Reconciler, CustomerStatus (what customers are told), exceptions/results
 │   ├── Admin/                  TourDetailsMetaBox, BookingsPage + BookingsListTable
 │   ├── Frontend/               TourContent (tour page via the_content), TourCatalog (cards, archives, search form, shortcode),
 │   │                           Blocks (Tours + Tour search), TemplateLoader (block/classic templates),
 │   │                           BookingFormHandler (admin-post, PRG), Templates
+│   ├── Commerce/ (Task 2)      Integration (boot, HPOS declaration), TourProduct (one hidden product), CartBridge (cart lines,
+│   │                           pricing, ownership, checkout validation), OrderSync (order/payment/refund events → BookingService),
+│   │                           HoldSweeper (Action Scheduler), CustomerCancellation (policy, refund once), AccountEndpoint
+│   │                           (My Account › Bookings), OrderReconciler
 │   ├── Notifications/Mailer.php
-│   └── Cli/                    Commands, Seeder
+│   └── Cli/                    Commands, Seeder, ShopSeeder (demo customers and orders)
 ├── blocks/                     tours/ and tour-search/: block.json + editor script (plain wp.* globals, no build step)
 ├── templates/                  theme-overridable: {theme}/tour-booking/<name>.php (tour-details, booking-form,
 │                               tour-list, tour-archive, tour-search, classic-archive)
-└── assets/                     scoped CSS + dependency-free scripts (booking form; search form date pairing)
+└── assets/                     scoped CSS + dependency-free scripts (booking form; search form date pairing; checkout summary refresh)
 
 docker/demo/site.php            DEMO ONLY, not part of the plugin: brand, home page, menu, footer, hero button styles
+docker/mu-plugins/dev-test-gateway.php   DEV ONLY, not part of the plugin: guarded loader for the local test payment gateway
+                                (dev-test-gateway/gateway.php, blocks.js), §4a
+docker/cron.sh                  the compose `cron` service: WP-Cron + Action Scheduler every 60 s, once setup has finished
 tests/perf/benchmark.php        search benchmark (separate database), writes tests/perf/RESULTS.md
 ```
 
@@ -90,7 +132,7 @@ tests/perf/benchmark.php        search benchmark (separate database), writes tes
 - **Repositories** own all SQL, always through `$wpdb->prepare`.
 - **`BookingService`** owns the business rules and transactions.
 - **Admin and Frontend classes** own HTTP concerns: nonces, capabilities, sanitising and escaping.
-- Tasks 2 and 3 plug into `BookingService`, not into forms. It exposes `wptb_booking_before_commit` (inside the transaction) and `wptb_booking_created/confirmed/cancelled` (after commit).
+- Tasks 2 and 3 plug into `BookingService`, not into forms. It exposes `wptb_booking_before_commit` (inside the transaction) and `wptb_booking_created/confirmed/cancelled/expired` (after commit). Task 2's WooCommerce code never moves a seat itself: every order, payment and refund event becomes a `BookingService` call (§4a).
 
 There are no runtime Composer dependencies; the plugin has its own PSR-4 autoloader. Composer is used only for test tooling.
 
@@ -103,6 +145,15 @@ There are no runtime Composer dependencies; the plugin has its own PSR-4 autoloa
 | Departure | Table `wp_wptb_departures`: `tour_id, start_date, start_time, capacity, seats_reserved, status` | Date-range queries, an atomic seat counter, row locks. UNIQUE `(tour_id, start_date, start_time)`. CHECK `seats_reserved <= capacity`. |
 | Tour price lookup (Task 1) | Table `wp_wptb_tour_lookup`: `tour_id` (PK), `price DECIMAL(10,2)`, index on `price` | Derived from `_wptb_price` for fast price filters and sorting; post meta stays the source of truth (§5a). |
 | Booking | Table `wp_wptb_bookings`: `booking_ref` (UNIQUE), `idempotency_key` (UNIQUE), `request_hash`, departure/tour/user ids, customer fields, `seats`, price **snapshot** (`unit_price`, `total`, `currency`), `status`, timestamps | Transactional data with personal details, kept out of `wp_posts` (the same reasoning as WooCommerce's order tables). |
+
+**Task 2 (schema 1.2.0)** adds booking columns, all NULL or empty for existing rows:
+- `order_id`, `order_item_id`: the WooCommerce order and line.
+- `expires_at` (UTC), `paid_at`.
+- `cancel_reason`: customer, admin, expired, order_cancelled, refunded, removed…
+- `refund_state`, `refund_id`: none / requested / done / failed / due.
+- `owner_token`: the shop session that holds a cart line.
+
+New indexes are `order_id` and `(status, expires_at)`, the latter for the sweeper. The link between booking and order lives on **our** row, so lookups never depend on WooCommerce's order storage (posts or HPOS). WooCommerce stores **one hidden, virtual product** ("Tour booking"); each cart or order line is one booking at quantity 1, priced from the booking's snapshot.
 
 All tables are explicitly **InnoDB**. Schema changes go through a version option plus `dbDelta`, so later tasks can add columns such as `order_id` and `supplier_ref` cleanly.
 
@@ -149,6 +200,70 @@ If 0 rows are affected, the departure is sold out or closed. This statement is t
 - New departures must start in the future.
 - A departure ID from another tour is ignored.
 - Saving the same new row twice is harmless, thanks to the unique index.
+
+## 4a. Payments: lifecycle and failure handling (Task 2)
+
+**Lifecycle.** Two statuses join the Task 0 state machine. Every transition is still a compare-and-swap inside a transaction (§4).
+
+```
+            payment (CAS; seats already held)
+  held ─────────────────────────────────────► confirmed ──► cancelled (terminal)
+   │ └─ order on-hold (offline gateway) ─► pending ──┘ ▲          ▲
+   │                                          └────────┼──────────┘
+   ├─ hold expires / order cancelled / line removed ─► expired / cancelled
+   └ late payment: expired ─► confirmed, only if the seats can be reserved again in the same transaction
+```
+
+- **`held`**: in a cart or awaiting payment. It holds seats and has an `expires_at`: 15 minutes from the tour page (`wptb_hold_minutes`), then 60 minutes once the order is placed (`wptb_checkout_hold_minutes`).
+- **`expired`**: seats released. It is the only released status that is not terminal, so a payment that arrives late can still reinstate it.
+
+**How WooCommerce is wired in** (all in `src/Commerce/`; payments are on only when WooCommerce is active **and** `wptb_payments` is set, otherwise the Task 0 request flow is unchanged):
+
+| Step | Hook(s) | What happens |
+|---|---|---|
+| Tour page form | the existing `admin-post` handler (nonce, honeypot, rate limit, PRG) | `BookingService::hold()` with the form's idempotency key, then the booking is added to the cart (once) and the browser is sent to checkout. A replay returns the same hold and adds no second line. |
+| Cart | `woocommerce_add_to_cart_validation`, `is_purchasable`, `woocommerce_get_cart_item_from_session`, `woocommerce_before_calculate_totals` | The product can enter a cart only through our handler. A line survives only while its booking is `held` and owned by this shop session or user. Price comes from the booking snapshot; quantity is forced to 1. |
+| Checkout validation | `woocommerce_check_cart_items` (classic and Store API) | An expired, foreign or closed hold is removed with a clear notice, so nothing is charged for it. |
+| Order placed | `woocommerce_checkout_create_order_line_item`, `woocommerce_checkout_order_processed`, `woocommerce_store_api_checkout_order_processed` | Line meta, then `attach_order` (CAS: unlinked, or moving from an **unpaid** earlier order only), hold extended to 60 minutes, billing name, e-mail and customer copied to the booking. A superseded earlier order is cancelled. |
+| Paid | `woocommerce_order_status_{paid status}` (WooCommerce's first status hook, which runs **before** the hooks that send its customer e-mails), `woocommerce_payment_complete`, `woocommerce_order_status_changed` | `mark_paid`: held/pending → confirmed; expired → confirmed only if `reserve_seats` succeeds. Duplicates are no-ops. A payment that bought no seats is flagged before WooCommerce decides whether to send "we're processing your order", and `woocommerce_email_enabled_customer_{processing,completed,on_hold}_order` turns those e-mails off for flagged orders. |
+| Failed | status → failed | The hold stays until `expires_at` and an order note says so. *Pay now* in My Account retries. |
+| On hold | status → on-hold | held → pending (awaits an admin, as in Task 0). |
+| Cancelled / refunded / trashed | status hooks, `woocommerce_order_refunded`, HPOS `woocommerce_before_trash_order` / `before_delete_order` | Holding bookings are cancelled once. A fully refunded line cancels its booking. Paid bookings on a trashed order are logged, not touched. |
+| Expiry | Action Scheduler recurring action every 60 s, run by the compose `cron` service; plus lazy expiry when a departure looks full | `expire_due()`, one CAS per booking. If the booking's order **is** paid (a payment hook crashed), the sweeper confirms it instead of expiring it. |
+
+**Failure matrix** (each row has a test: PHPUnit, the adversarial suite or the browser walkthrough, §7):
+
+| Situation | Result |
+|---|---|
+| Double click / refresh / 20 identical concurrent submissions | One hold, one cart line (idempotency key + cart de-duplication). |
+| 30 customers race for 5 seats | Exactly 5 holds; the rest are told "sold out" before they reach checkout. |
+| Abandoned checkout | The hold expires within ~1 minute of its deadline; seats return. The unpaid order is cancelled when it no longer holds any seats. |
+| Hold expires while the customer is on checkout | The line is removed with a notice; nothing is charged. |
+| Card declined | The hold is kept until its deadline; retry from the checkout or *Pay now*. The Checkout block's summary refreshes at once to show the extended hold (`assets/checkout-refresh.js`, WooCommerce's `extensionCartUpdate()`), because the Store API's failure response carries no cart. |
+| **Retry creates a new order** (Checkout block) | The booking moves to the new order and the old unpaid order is cancelled. If an asynchronous gateway still pays the old order, it is put on hold, flagged "refund this order", the admin is e-mailed and the customer is told once that this payment will be refunded (the flag is set under a per-order database lock, so parallel callbacks flag and e-mail once). Nothing is confirmed twice. |
+| **Duplicate or concurrent payment callbacks** (10 parallel webhooks) | Confirmed once, one order note. For an ordinary paid order, WooCommerce's own customer e-mail depends on the gateway recognising duplicates (the test gateway does: one e-mail). |
+| **Payment arrives after the hold expired**, seats still free | Seats re-reserved in the same transaction → confirmed. |
+| **The hold sweeper and a payment hit the same lapsed hold at once** (5 processes against 5 webhooks) | Both work through compare-and-swap on the booking row, so one wins and seats stay consistent. If the payment confirms the booking just after the sweeper decided to cancel the "unpaid" order, the sweeper never cancels a confirmed booking. Each side re-checks after its own write, so the paid order is restored. |
+| **Payment arrives after the hold expired and the departure sold out** | The booking stays expired (no overbooking). `refund_state` is set `none → due` by CAS, so exactly one order note, one admin e-mail and **one customer e-mail** ("we could not confirm your booking: full refund") even with 10 parallel webhooks and 5 processes calling `payment_complete()` directly. WooCommerce's "processing"/"completed"/"on hold" customer e-mails are suppressed for the order, including the one a duplicate callback would trigger. My Account and the order page show *Refund due*, then *Refunded* once the order line is refunded. The order goes on hold and stays there if a duplicate callback lands after the first one (an admin may still move it on, for example after rebooking the customer); Reconcile lists it. |
+| Payment hook crashed after WooCommerce marked the order paid | The sweeper confirms instead of expiring; Reconcile reports `paid_unconfirmed` and `--fix` repairs it. |
+| Sweeper and payment at the same instant | Both CAS on the same row; the paid booking ends confirmed with its seats counted once. |
+| **Customer cancels 10 times in parallel** | One cancel wins; seats released once; `refund_state none → requested` by CAS, so **one** refund. |
+| **Refund fails** at the gateway | The booking stays cancelled (seats are not re-held), `refund_state = failed`, an order note and an admin e-mail. The customer is told it will be refunded manually. A later manual refund in WooCommerce sets it to done. Nothing is ever refunded twice. |
+| Admin cancels or fully refunds the order | Its bookings are cancelled; seats released once. |
+| Admin cancels a paid booking in Tours › Bookings | Seats released; an order note says no refund was issued automatically. |
+| Store API tampering (add the product directly, set quantity 5) | Refused / clamped: the cart total is always the booking total. |
+| Another customer's booking reference | The same 404 as a non-existent one. Cancel is POST-only with a per-booking nonce. |
+
+**HPOS.** The plugin declares compatibility with `custom_order_tables` and `cart_checkout_blocks`. It touches orders only through the WooCommerce CRUD API (`wc_get_order`, `wc_create_order`, item and order meta, `wc_get_orders`, notes, `wc_create_refund`) and HPOS lifecycle hooks. A tokenizer test fails if `src/Commerce/` calls post-meta or post-query functions. The WooCommerce test group runs twice: once with HPOS authoritative and once with posts storage. The dev site runs HPOS with sync off.
+
+**The local test gateway** (`docker/mu-plugins/dev-test-gateway.php`) is **not part of the plugin**. It loads only when `wp_get_environment_type()` is `local` or `development` **and** the container sets `WPTB_DEV_GATEWAY=1`. Otherwise none of its code is even loaded: the guarded loader `require`s `dev-test-gateway/gateway.php` only after the check, and the smoke test verifies this. It never contacts anything and stores no card data. Like a real gateway, it handles one event per order at a time and recognises duplicate callbacks. Test cards:
+- `4242 4242 4242 4242` pays at once.
+- `4000 0000 0000 0002` is declined.
+- `4000 0000 0000 0341` stays pending and is paid by a simulated webhook after 60 seconds, through Action Scheduler.
+
+The card field starts empty (the success number is only a placeholder), so a typed number never ends up appended to a prefilled one.
+
+The webhook endpoint `/?wc-api=wptb_dev_gateway` requires an HMAC signature. Refunds succeed unless the `wptb_dev_gateway_fail_refunds` option is set, which simulates a failing refund API.
 
 ## 5. Timezone rules
 
@@ -219,6 +334,13 @@ If 0 rows are affected, the departure is sold out or closed. This statement is t
   - A per-IP rate limit (`wptb_rate_limit` option, default 20 per 10 minutes). It uses `REMOTE_ADDR` only; forwarded headers are not trusted.
   - Generic error messages.
 - **Direct access:** every plugin file has an `ABSPATH` guard. Uninstall keeps business data unless the site owner opts in.
+- **Task 2: customer authorisation.**
+  - My Account › Bookings shows a booking only if the user is logged in and `booking.user_id` is theirs. E-mail matching is never used.
+  - "Not yours" and "doesn't exist" give the same 404, so references can't be probed.
+  - Cancel and Pay are POST-only with a nonce bound to the action and booking id, then a 303 redirect.
+  - Paying re-checks ownership; a cart line is honoured only for the session or user that owns the hold.
+  - Customer data from orders is escaped on every screen (checked with injected markup in the admin list and My Account).
+
 
 ## 6a. Front end, themes and the demo site
 
@@ -244,9 +366,9 @@ The home page, menu and footer markup was checked in the block editor: every blo
 
 | Suite | Command | What it proves |
 |---|---|---|
-| PHPUnit integration (165 tests, ~2,420 assertions) | `./bin/test.sh` | Rollback on injected failures (exception before commit, DB error after INSERT); mail failure doesn't undo a booking; idempotent replay, payload conflict, unique-index race fallback; cancel/confirm compare-and-swap incl. simulated lost race; corrupted-counter refusal; site-timezone rules (Auckland, Los Angeles, manual +5:30 offset, cutoff filter, admin past-date rule); input validation (14 adversarial inputs); CSRF/nonce, honeypot, rate limit, escaping of prefilled values, forged confirmation tokens; admin capability, nonce and GET-is-safe checks, bulk duplicate IDs; meta box inventory rules; schema (InnoDB, unique keys, CHECK); seeding idempotency; reconcile; front end (one-query departure loading for listings, card availability states, escaping, shortcode filtering, seat selector limited by the chosen departure and the per-booking maximum, sold-out dates disabled, money formatting, block templates registered, fixture images: path-traversal rejected, attached once with credit). **Task 1 (70 tests):** search input validation (18 adversarial inputs, swapped ranges, past dates, Auckland timezone); one departure must satisfy the whole date search (sold out inside + open outside, cancelled, boundary days, started this morning vs tonight); a combined-filter matrix where each tour fails exactly one condition; child destinations without duplicates; inclusive numeric price bounds; price sort with stable ties; booking the last seat removes a tour from results and cancelling restores it; archive main query, pagination keeping the search, `noindex`, notices with no reflected input; constant query count for 2 vs 8 cards; lookup table sync on every write path (meta API, `wp_insert_post` `meta_input`, meta box, delete), a failed sync that heals on the next request, rebuild, drift, schema upgrade from 1.0.0; blocks registered from `block.json`, filtered output, hostile attributes clamped, *next N days* relative to today, live availability without re-saving, *View all* link, unique form IDs, block-renderer endpoint permissions and attribute validation. |
-| Adversarial (37 checks) | `./bin/adversarial.sh` | Against the real running site, with separate processes and connections: 50 concurrent bookings for 5 seats → exactly 5 booked; 20 concurrent identical submissions → 1 booking, same reference; 10 concurrent cancels → released once; CSRF/GET/honeypot; stored XSS; malformed input; rate limiting; **search** with XSS, arrays, SQL fragments, absurd and oversized parameters (no errors, nothing reflected); a date search before and after 10 concurrent bookings sell a departure out, and after a cancellation; global "no drift" invariant. |
-| Smoke (40 checks) | `./tests/smoke/fresh-start.sh` | Runs in its **own compose project** (`tour-booking-smoke`, own volumes and ports 8180/8125), so the development site and its bookings are untouched; the project is removed afterwards. Fresh volumes → one command → site, plugin and seed OK; re-provisioning is idempotent; setup with the database down fails fast with a clear message; `bin/up.sh` propagates a failing setup's exit code and prints diagnostics; no credentials in output; home page shows tour cards, every tour has a photo, WordPress sample content removed; hero button styles applied; schema 1.1.0, price lookup table backfilled, `reconcile` clean, daily rebuild scheduled; both blocks registered, the home page stores and renders them (including the *next 7 days* block with window dates and *View all*), the block preview endpoint refuses anonymous requests; search by destination + price, by date window (only the tour with a departure inside it), price sort, invalid input with notices, unfiltered archive unchanged and indexable. |
+| PHPUnit integration (212 tests, ~3,640 assertions; 179 without WooCommerce) | `./bin/test.sh` | Rollback on injected failures (exception before commit, DB error after INSERT); mail failure doesn't undo a booking; idempotent replay, payload conflict, unique-index race fallback; cancel/confirm compare-and-swap incl. simulated lost race; corrupted-counter refusal; site-timezone rules (Auckland, Los Angeles, manual +5:30 offset, cutoff filter, admin past-date rule); input validation (14 adversarial inputs); CSRF/nonce, honeypot, rate limit, escaping of prefilled values, forged confirmation tokens; admin capability, nonce and GET-is-safe checks, bulk duplicate IDs; meta box inventory rules; schema (InnoDB, unique keys, CHECK); seeding idempotency; reconcile; front end (one-query departure loading for listings, card availability states, escaping, shortcode filtering, seat selector limited by the chosen departure and the per-booking maximum, sold-out dates disabled, money formatting, block templates registered, fixture images: path-traversal rejected, attached once with credit). **Task 1 (70 tests):** search input validation (18 adversarial inputs, swapped ranges, past dates, Auckland timezone); one departure must satisfy the whole date search (sold out inside + open outside, cancelled, boundary days, started this morning vs tonight); a combined-filter matrix where each tour fails exactly one condition; child destinations without duplicates; inclusive numeric price bounds; price sort with stable ties; booking the last seat removes a tour from results and cancelling restores it; archive main query, pagination keeping the search, `noindex`, notices with no reflected input; constant query count for 2 vs 8 cards; lookup table sync on every write path (meta API, `wp_insert_post` `meta_input`, meta box, delete), a failed sync that heals on the next request, rebuild, drift, schema upgrade from 1.0.0; blocks registered from `block.json`, filtered output, hostile attributes clamped, *next N days* relative to today, live availability without re-saving, *View all* link, unique form IDs, block-renderer endpoint permissions and attribute validation. **Task 2 (47 tests; `bin/test.sh` runs three configurations: no WooCommerce 179 tests, WooCommerce with HPOS 212, WooCommerce with posts storage 212):** the held/expired lifecycle with the seat-holding status list derived, not hard-coded; expiry boundaries with a frozen clock; lazy expiry freeing seats for a new customer; schema upgrade 1.1.0 → 1.2.0; what the customer is told for every status and refund state (never "not charged" after a payment). With WooCommerce: cart pricing from the booking snapshot, and refusal of direct add-to-cart, Store API add-item and quantity tampering; checkout validation of expired, foreign and cancelled-departure lines; order linking and relinking, with the superseded order cancelled; every order status and payment path, including duplicate callbacks; a payment landing while the hold sweeper cancels the order (booking kept, order restored); late payment, both when seats are free and when sold out (on hold, one alert, and an admin override respected but a duplicate callback cannot leave the order processing); a payment without seats e-mails the customer once with the refund amount and never sends WooCommerce's "order received" e-mail, even on duplicate callbacks (with a control proving WooCommerce's customer e-mails are live in that test); My Account, the bookings list and the order page say *Refund due*, then *Refunded* after the admin refunds the line; a payment of a superseded order flagged for refund, with one customer e-mail; refunds (full, line, partial amount); the sweeper self-healing paid orders; customer cancellation (policy and cutoff in the site timezone, refund once, refund failure); My Account ownership, the same 404 for another customer's and a missing booking, CSRF and GET safety, escaping; HPOS compatibility declaration, and a scan rejecting post-meta or post-query access to orders; Reconcile order checks; idempotent seeding of customers and orders. |
+| Adversarial (76 checks) | `./bin/adversarial.sh` | Against the real running site, with separate processes and connections: 50 concurrent bookings for 5 seats → exactly 5 booked; 20 concurrent identical submissions → 1 booking, same reference; 10 concurrent cancels → released once; CSRF/GET/honeypot; stored XSS; malformed input; rate limiting; **search** with XSS, arrays, SQL fragments, absurd and oversized parameters (no errors, nothing reflected); a date search before and after 10 concurrent bookings sell a departure out, and after a cancellation; global "no drift" invariant. **Task 2 (section J, 39 checks):** 30 concurrent holds for 5 seats; 20 identical submissions in one shop session (1 booking, 1 cart line); Store API add-item and quantity tampering; 10 parallel signed payment webhooks (confirmed once, one note, one customer e-mail) and a forged one; the hold sweeper in 5 processes racing 5 payment webhooks; late payment after a sell-out (on hold, refund due, one admin e-mail checked in Mailpit), then 5 processes calling `payment_complete()` directly, bypassing the gateway's de-duplication: one customer "could not confirm … full refund" e-mail, no "order has been received" e-mail, and My Account over HTTP shows *Refund due* and never "not charged"; 10 parallel self-cancellations over HTTP (refunded once); My Account access control (another customer, anonymous, forged/missing nonce, GET); stored XSS in the admin list and My Account; Reconcile reports only the expected problem. |
+| Smoke (58 checks) | `./tests/smoke/fresh-start.sh` | Runs in its **own compose project** (`tour-booking-smoke`, own volumes and ports 8180/8125), so the development site and its bookings are untouched; the project is removed afterwards. Fresh volumes → one command → site, plugin and seed OK; re-provisioning is idempotent; setup with the database down fails fast with a clear message; `bin/up.sh` propagates a failing setup's exit code and prints diagnostics; no credentials in output; home page shows tour cards, every tour has a photo, WordPress sample content removed; hero button styles applied; schema 1.2.0, price lookup table backfilled, `reconcile` clean, daily rebuild scheduled; both blocks registered, the home page stores and renders them (including the *next 7 days* block with window dates and *View all*), the block preview endpoint refuses anonymous requests; search by destination + price, by date window (only the tour with a departure inside it), price sort, invalid input with notices, unfiltered archive unchanged and indexable. **Task 2 (18 checks):** WooCommerce 11.4.1 installed and active; store public (not in coming-soon mode); provisioning markers release the cron service; HPOS authoritative with sync off and no incompatible plugins; cart/checkout/account pages; one hidden virtual booking product; only the test gateway available, and none of it loaded without `WPTB_DEV_GATEWAY=1`; cron service running; 7 demo orders linked and consistent; tour page in payment mode; anonymous My Account shows the login form; a demo customer sees their bookings; hold sweeper scheduled; demo orders and the product not duplicated on re-provisioning. |
 | Benchmark | `./bin/benchmark.sh` | Search query time and EXPLAIN plans at 1k/10k/50k tours, `meta_query` vs. lookup table vs. the shipped query, with an identical-results check (§5a, [`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)). |
 
 The WordPress test framework wraps every test in its own transaction, so under tests `Transaction` switches to SAVEPOINTs (filter `wptb_transaction_use_savepoints`). A nested `START TRANSACTION` would otherwise implicitly commit the test's transaction. Genuine cross-connection races are covered by the adversarial suite.
@@ -255,7 +377,7 @@ The WordPress test framework wraps every test in its own transaction, so under t
 
 - Tours run on **fixed scheduled departures**, each with a capacity and a start time; there is no open "any day" availability.
 - Price is **per person**, in a single currency (`wptb_currency` option or filter, default `USD`). There are no child/adult tiers, discounts or taxes.
-- Without payment (Task 0), a booking is created **`pending` and holds seats** until an admin confirms or cancels it. Pending holds don't expire yet; expiry arrives with payment in Task 2.
+- Without payment (Task 0), a booking is created **`pending` and holds seats** until an admin confirms or cancels it. Pending bookings don't expire (with payments on, unpaid holds do: §4a).
 - **Guests can book.** `user_id` is stored when the visitor is logged in.
 - Only Administrators get `manage_tour_bookings`. Other roles can be added with the `wptb_booking_manager_roles` filter before activation.
 - Target platform: WordPress 7.2 on PHP 8.3 (the Docker images). The plugin declares WordPress 6.5+ and PHP 8.1+.
@@ -269,7 +391,35 @@ The WordPress test framework wraps every test in its own transaction, so under t
 - Visitors who search are looking for something they can book, so any date filter implies "has seats". Without dates, sold-out tours stay listed (with a *Sold out* badge), as in Task 0.
 - Search pages are for visitors, not search engines, hence `noindex, follow`. Unfiltered archives stay indexable.
 
+**Task 2** (decisions agreed before implementation)
+- **An account is required** for tour orders. Guest checkout stays possible for other products; Task 0 guest bookings (payments off) are unchanged and still viewable through their signed link.
+- **Self-cancellation with an automatic full refund** until 48 hours before departure (`wptb_customer_cancel_cutoff_hours`); after that, "contact us". Unpaid holds can always be cancelled.
+- **Holds: 15 minutes in the cart, 60 once the order is placed.** WooCommerce's own "hold stock" setting doesn't apply because the product has no stock; our holds are the inventory.
+- **Admin cancellations never move money.** Refunds from the admin are WooCommerce's normal refund flow, which our hooks follow.
+- **One hidden product** for all tours, rather than one product per tour. Per-tour reporting is in Tours › Bookings.
+- WooCommerce is a **soft dependency**: no `Requires Plugins` header. Without it, or with `wptb_payments` off, the site is the Task 0/1 site.
+- Tour lines are **not taxable** (taxes are off in the demo store). The shop currency (USD) becomes the booking currency.
+- An offline gateway that leaves an order **on-hold** moves the booking to `pending`. That is "awaiting payment confirmation", and it waits for an admin as in Task 0 instead of expiring.
+
 ## 9. Exclusions and known limitations
+
+**Task 2**
+- **No rescheduling, no change of traveller count, no partial (per-seat) cancellation.** A partial refund smaller than a booking's line is recorded on the order only; seats change only when a whole line is refunded.
+- **Displayed "seats left"** can include holds that lapsed up to ~1 minute ago, until the sweeper runs. A customer who tries to book is never blocked by them: a full-looking departure first expires its own lapsed holds and retries.
+- **"Pay now" while an asynchronous payment is still pending** (test card `…0341` during its 60 seconds) is offered, because WooCommerce treats a pending order as payable. A second payment of the same order is refused once it is paid. A payment of a superseded order is detected and flagged for refund (§4a).
+- **Refund failures need a human.** The plugin never retries a refund automatically, which avoids double refunds. The admin is alerted and Reconcile lists it until a manual refund marks it done.
+- **Paid bookings on a trashed order** are left untouched and logged, rather than guessed at.
+- **Reconcile's order checks** scan every booking linked to an order. That is fine for thousands; a very large shop would want them batched.
+- **Demo data ages:** the seeded "awaiting payment" and "failed" demo holds expire 60 minutes after seeding (as they should), and become expired bookings with cancelled orders. There is no "paid, already travelled" demo order, because seed dates are relative and in the future.
+- **Not done:** a GDPR personal-data exporter and eraser for bookings (mentioned for Task 2 in the Task 0 notes). Translations (`.pot`) are still not shipped.
+- **Real gateways** were not tested; only the local test gateway and WooCommerce's refund API. A real gateway's webhooks reach the same WooCommerce hooks.
+- **WooCommerce order statuses have no compare-and-swap**: the last writer wins. Bookings are protected (every booking change is a compare-and-swap, and a paid booking is never cancelled by clean-up). For the order status, the plugin restores the known races: sweeper against payment, and duplicate callbacks after a "paid without seats" flag. A third party changing the order status at the same moment could still leave it briefly wrong; Reconcile reports any mismatch between orders and bookings.
+- **Duplicate customer e-mails from WooCommerce** for an ordinary paid order, on parallel duplicate callbacks, depend on the gateway deduplicating its events. The test gateway does. The plugin confirms and e-mails about bookings once either way, and for a payment without seats it suppresses WooCommerce's order e-mails itself.
+- **WooCommerce's "processing", "completed" and "on hold" customer e-mails stay off for an order flagged "paid without seats" or "duplicate payment"**, also if an admin later rebooks the customer and completes the order. The admin then tells the customer (the booking e-mails, e.g. *Booking confirmed*, still go out). WooCommerce's "Refunded order" e-mail is not suppressed: it is accurate.
+- **The "paid without seats" and "duplicate payment" customer e-mails are plain text from the plugin** (like the Task 0 booking e-mails), not WooCommerce-styled templates, and are not editable under WooCommerce › Settings › Emails.
+- **The checkout summary refresh after a declined card** is a small script on WooCommerce's documented `extensionCartUpdate()` API and the `wc/store/checkout` data store. It applies to the Checkout block only; the classic checkout reloads its review table itself.
+- **Not checked in a browser:** the classic (shortcode) checkout and cart, which are covered by PHPUnit only; the demo uses the Checkout block.
+- The theme's empty-cart page stretches WooCommerce's "Browse store" button. That is theme styling, left as is; the link itself now goes to the tours.
 
 **Task 1**
 - **Travellers filter:** left out by agreement ("has at least N seats"). The availability SQL takes it as one more condition on the same departure row when it is added.
@@ -305,11 +455,13 @@ The WordPress test framework wraps every test in its own transaction, so under t
 | Wikimedia Commons | Demo tour photos (CC BY / CC BY-SA), downloaded once and committed | Credits in `fixtures/images/CREDITS.md`; nothing is fetched at runtime. |
 | Mailpit (local container) | Captures every e-mail WordPress sends | Nothing leaves the machine. |
 
-No third-party APIs, credentials or API keys are used in Task 0 or Task 1. Task 1 adds no dependencies: the blocks use the WordPress scripts that ship with core.
+| WordPress.org plugin directory: **WooCommerce 11.4.1** | Shop, cart, checkout, orders, refunds, My Account (Task 2) | Downloaded by `docker/setup.sh` on first start, version pinned (`--force` if a different version is installed). Usage tracking, marketplace suggestions and onboarding are switched off. |
+
+No third-party APIs, credentials or API keys are used. Task 1 adds no dependencies: the blocks use the WordPress scripts that ship with core. Task 2 adds WooCommerce (above). The payment gateway is a **local simulation** (§4a), so no payment provider is contacted and no account or key is needed.
 
 ## 11. AI usage
 
-Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing agent, with the human author reviewing every step and intervening. The complete session exports, from the first prompt to the final README update, are [`transcripts/task-0-final.txt`](transcripts/task-0-final.txt) and [`transcripts/task-1-final.txt`](transcripts/task-1-final.txt) (see [`transcripts/README.md`](transcripts/README.md)).
+Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing agent, with the human author reviewing every step and intervening. The complete session exports, from the first prompt to the final README update, are [`transcripts/task-0-final.txt`](transcripts/task-0-final.txt), [`transcripts/task-1-final.txt`](transcripts/task-1-final.txt) and [`transcripts/task-2-final.txt`](transcripts/task-2-final.txt) (see [`transcripts/README.md`](transcripts/README.md)).
 
 ### Task 0
 
@@ -397,6 +549,67 @@ Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing ag
 - **GET form without JavaScript dependency** vs. instant (AJAX) results: shareable URLs, back button and pagination work, and it degrades gracefully; each search is a page load.
 - **`cache_results => false`** for availability searches: correct after every booking, at the cost of the WP_Query ID cache (post data is still primed in bulk).
 
+### Task 2
+
+**Process.** First a planning phase with no code changes. The AI reviewed the code, verified facts that shaped the design (no WooCommerce yet, no `order_id`, WP-Cron unable to fire in Docker, the Reconciler hard-coding two statuses), and proposed an architecture with a failure matrix and test plan. The human answered four open questions and approved it. Implementation followed, then PHPUnit (three configurations), the adversarial suite and the fresh-start smoke test in the isolated project, and a browser walkthrough of checkout, payment failures, My Account and the admin order screen. Before finalising, the human asked for a fresh end-to-end browser verification; its findings were fixed with regression tests, and all suites and the browser checks were re-run on a fresh isolated stack. The session ran out of context twice and was resumed from a summary.
+
+**Human decisions**
+
+| Human decision / correction | Effect |
+|---|---|
+| Require an account at checkout | Every paid booking has an owner; My Account authorisation is a plain `user_id` check, never e-mail matching. |
+| Customers may cancel paid bookings until 48 hours before departure, with an automatic full refund | `CustomerCancellation` with refund-once via compare-and-swap and an admin alert when the refund fails (§4a). |
+| Holds of 15 minutes in the cart and 60 minutes after the order is placed; a failed payment keeps the hold | Two configurable durations, a 60-second sweeper and lazy expiry. |
+| A local, development-only test gateway instead of a provider sandbox | `docker/mu-plugins/dev-test-gateway.php`: guarded by environment type **and** an env switch, with success, decline, delayed webhook and failing-refund modes. |
+| Prioritise payment correctness, inventory consistency and customer authorisation, with late callbacks, duplicate events, expired reservations and refund failures called out | Each became rows in the failure matrix and tests: PHPUnit, the adversarial section J and browser checks. |
+| Fully automated WooCommerce install; destructive tests only in an isolated environment; Task 0/1 preserved; no commit before review | `setup.sh` installs and configures WooCommerce. The smoke test and adversarial run used the `tour-booking-smoke` project. The no-WooCommerce PHPUnit run is the Task 0/1 regression gate. Nothing was committed. |
+
+**Issues found during development and testing** (AI mistakes and real bugs, all fixed)
+- **Quantity tampering charged 5×.** PHPUnit found that `WC_Cart::set_quantity()` (and so the Store API's update-item) bypasses `sold_individually`, so a booking line could be bought at quantity 5. Quantity is now forced back to 1 when totals are calculated; the adversarial suite repeats the attack over HTTP.
+- **Retrying a declined payment in the Checkout block creates a new order** (found in the browser). The booking moved to the new order, but the old one stayed payable, so an asynchronous gateway could still charge it. The superseded order is now cancelled, and a payment that reaches it anyway is put on hold and flagged for refund, with a regression test.
+- **A duplicate late-payment callback could leave a flagged order "processing"** (found by code review of the parallel-webhook path). If callback B loaded the order before callback A put it on hold, B's `payment_complete()` moved it back to processing; only the note and alert were deduplicated. A duplicate gateway callback now restores "on hold"; an admin's own status change is respected. Regression test added.
+- **The hold sweeper could cancel a booking that had just been paid** (found by adversarial J5: 5 sweeper processes racing 5 payment webhooks for a lapsed hold). The sweeper expired the hold and checked that nothing on the order still held seats. A webhook then re-reserved the seats and confirmed the booking. The sweeper's order cancellation then reached the order-cancelled hook, which cancelled the now-paid booking, and its "cancelled" status overwrote the gateway's "processing". The result was a customer charged with no seats. Fixed in two parts:
+  - our own clean-up cancellation never cancels a confirmed booking;
+  - both sides re-check after their own write (the sweeper looks for confirmed bookings, the payment looks for a cancelled order), so at least one of them sees the other and restores the paid order.
+
+  A deterministic PHPUnit test injects the payment at that exact point; three adversarial runs passed afterwards.
+- **Ten parallel duplicate "paid" callbacks made WooCommerce e-mail the customer ten times** (adversarial J4). Bookings were confirmed once, but each callback ran `payment_complete()` on its own stale copy of the pending order. Real gateways deduplicate their own events. The test gateway now does too: a per-order database lock, a fresh read, and an already-paid check. The adversarial suite now checks for one e-mail.
+- **The adversarial checker read stale orders.** A long-running PHP process keeps WooCommerce orders, notes and queries in its in-memory cache while other processes change them, so it reported paid orders as unpaid. It now reads stored state (`OrderSync::fresh_order()`, the same helper the fix above uses).
+- **A race in the "paid without seats" alert.** The first version kept the alert flag in order meta (read, modify, write), so parallel callbacks could e-mail the admin several times. It is now a compare-and-swap on the booking's `refund_state`, `none → due`.
+- **WP-Cron could never run in Docker** (no HTTP loopback to the published port). Hold expiry, WooCommerce's own unpaid-order cleanup and the Task 1 daily rebuild all depended on it. Fixed with the `cron` service and `DISABLE_WP_CRON`.
+- **WP-CLI ran out of memory** (128 MB) once WooCommerce was active, even without this plugin. Raised to 256 MB in the Docker config.
+- An edit made with `sed` turned `TourBooking\Commerce\Integration` into `TourBookingCommerceIntegration` (Git Bash ate the backslashes), and a missing `use` then took the dev site down with a fatal error. Found at once by the provisioning check; later edits used the Edit tool or script files. `sed` on Git Bash also mangled tabs once; caught on review of the diff.
+- A wrong WooCommerce option name (`woocommerce_task_list_hidden`) made setup fail; the real one is `woocommerce_task_list_hidden_lists`.
+- **A fresh install could come up in WooCommerce's "coming soon" mode** (found by the isolated smoke test, not on the dev site). A temporary trace of every write to the option showed the cause. WooCommerce's first-run routine `add_option()`s `woocommerce_coming_soon = yes` in whichever WP-CLI process first loads the admin context. When that process was the `cron` service, running during provisioning with an options cache loaded before setup wrote `no`, WordPress's `add_option()` (an `INSERT … ON DUPLICATE KEY UPDATE`) overwrote setup's value. The fix:
+  - the cron service now runs no WordPress code until setup has marked provisioning complete, and checks the marker with plugins skipped;
+  - setup re-asserts and verifies store visibility as its last step (exit 8 if it fails);
+  - the smoke test checks the store is public.
+- **The dev gateway's guard left its helper functions defined** (found by the smoke test). PHP declares a file's top-level functions at compile time, even after an early `return`. Nothing was registered without the switch, but the gateway code now lives in a separate file that the guarded loader `require`s only when allowed.
+- The first `cron` service depended on `setup` succeeding, which broke the smoke test's check that `bin/up.sh` reports setup's failure code. It now depends on WordPress being healthy and idles until the plugin is active.
+- Test-environment issues fixed in the PHPUnit bootstrap: WooCommerce trying to send cookies, customer sessions saved at shutdown, and WooCommerce installed too early ("called incorrectly" notices). A `@group` annotation placed above the namespace was silently ignored, so the WooCommerce tests ran in the no-WooCommerce configuration until it moved.
+- Browser checks also found:
+  - the tour page still said "No payment is taken online" in payment mode;
+  - the checkout summary showed the placeholder product's internal description;
+  - the empty cart's "Return to shop" led to an empty shop page (now the tours archive).
+- A Task 0 seeder test asserted 7 skipped items on a re-seed; with WooCommerce there are 14 (the 7 orders too). The test now checks the shop seeding explicitly.
+
+**Found by the final end-to-end browser verification** (fresh isolated stack, all fixed and re-verified in a second fresh run):
+- **A customer who had been charged was told "You were not charged".** When a late payment found the departure sold out, My Account used the same text for every expired booking. Status labels and explanations now come from one place (`Bookings\CustomerStatus`) for My Account (detail and list), the order page and the e-mails: *Refund due* with "we received your payment … full refund of $59.00", then *Refunded*.
+- **That customer's only e-mail was WooCommerce's "we're processing your order".** WooCommerce sends it during the status change, before `woocommerce_payment_complete`, where the plugin flagged the order. Paid statuses are now handled on WooCommerce's first status hook, `woocommerce_order_status_{status}`, which runs before the e-mail hooks, and WooCommerce's processing/completed/on-hold customer e-mails are switched off for flagged orders. The customer gets one accurate notice, sent only by the request that wins the `refund_state none → due` compare-and-swap, so duplicate callbacks cannot repeat it. The superseded-order ("duplicate payment") path got the same customer notice, and its order-meta flag is now set under a per-order database lock.
+- **The Checkout block kept showing the old hold time after a declined card** (12:38 instead of 13:24). The Store API's failure response carries no cart; a small script now refreshes it through `extensionCartUpdate()`.
+- Smaller: a doubled full stop in the refund-failure note, admin e-mail and log (the gateway's message already ended in one); the demo hero still said "request your seats" in payment mode; the test card field was prefilled, so typing another number appended to it.
+- **While testing these fixes:**
+  - WordPress's `do_action()` unwraps a lone first argument of `array( $object )` (old back-compat), so the hook received a `Booking` instead of an array and threw a `TypeError` in PHPUnit. The order number now comes first.
+  - The new "no processing e-mail" assertion passed for the wrong reason at first: in the full PHPUnit run, WooCommerce's customer e-mails were never sent at all. The `WC_Emails` singleton survives between tests while the test case restores the hook table, so its e-mail hooks disappear after the first test that builds it. Found by a control assertion that an ordinary paid order *does* e-mail the customer. The tests that check WooCommerce's customer e-mails now rebuild the mailer. A mutation check (suppression switched off) made both regression tests fail with WooCommerce's "order has been received" e-mail, once per callback, and they pass with it on.
+
+**Trade-offs made with AI assistance**
+- **One hidden product with per-line prices from the booking** vs. one product per tour: nothing to keep in sync and no stock to drift, at the cost of per-tour sales reports in WooCommerce Analytics (Tours › Bookings has them).
+- **Our holds are the inventory** (WooCommerce stock is not used): one source of truth for seats, with the guarantees of §4. WooCommerce's "hold stock" setting does not apply.
+- **Expiry by a sweeper plus lazy expiry** vs. a scheduled action per hold: one recurring action no matter the traffic; stale holds never block a real customer; "seats left" may lag by up to a minute.
+- **A late payment never overbooks.** If seats are gone, the money is flagged for refund instead of squeezing the customer in.
+- **Refunds are attempted once, never retried automatically**: no risk of a double refund, at the cost of a human handling the (alerted) failures.
+- **A simulated gateway** vs. a provider sandbox: no accounts, keys or network, and failure modes (decline, late webhook, failing refund) on demand. Real-gateway specifics stay untested.
+
 ## 12. Time spent
 
 ### Task 0
@@ -413,6 +626,22 @@ About **4–5 hours** in total for Task 0, in one AI-assisted working session on
 | **Total** | **≈ 4:30** |
 
 This is more than the plan's ~3.5-hour estimate. The time went into the stricter integrity and readiness requirements agreed before coding, and into the front-end polish round requested after the first review.
+
+### Task 2
+
+About **4–5 hours** of working time for Task 2 (as reported by the author), on 19 December 2026, in one AI-assisted session (the session was interrupted twice). The split below is a rough share of that time.
+
+| Activity | Approx. share |
+|---|---|
+| Planning: code review, verified constraints, architecture, failure matrix and test plan; human decisions | ~10% |
+| WooCommerce integration: cart, checkout and order linking, payment, refund and expiry events, HPOS, automated WooCommerce install and configuration | ~25% |
+| Implementation: booking lifecycle (held/expired, schema 1.2.0), My Account bookings and cancellation, customer notices, cron service, local test gateway, demo customers and orders | ~20% |
+| Debugging: races and duplicate callbacks, the coming-soon provisioning race, cache and test-environment issues, and the findings of the browser verification | ~15% |
+| Testing: PHPUnit in three configurations, adversarial section J, smoke checks in the isolated project, browser walkthroughs and the final end-to-end verification on desktop and 390 px | ~20% |
+| Documentation | ~10% |
+| **Total** | **≈ 4–5 hours** |
+
+This is more than the ~3-hour budget in the plan, which already expected to exceed it. The extra time went into the payment failure cases (late and duplicate callbacks, expired holds, refund failures) and into the isolated end-to-end verification and its fixes.
 
 ### Task 1
 

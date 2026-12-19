@@ -112,6 +112,7 @@ final class CancellationTest extends TestCase {
 		$this->assertFalse( BookingStatus::Confirmed->can_transition_to( BookingStatus::Pending ) );
 		$this->assertFalse( BookingStatus::Cancelled->can_transition_to( BookingStatus::Pending ) );
 		$this->assertFalse( BookingStatus::Cancelled->can_transition_to( BookingStatus::Confirmed ) );
-		$this->assertSame( array( 'pending', 'confirmed' ), BookingStatus::sources_of( BookingStatus::Cancelled ) );
+		// Task 2 added 'held' (paid flow): an unpaid hold can be cancelled too.
+		$this->assertSame( array( 'held', 'pending', 'confirmed' ), BookingStatus::sources_of( BookingStatus::Cancelled ) );
 	}
 }

@@ -133,6 +133,7 @@ $open_notes = '' !== (string) $values['notes'] || $has_error( 'notes' ) || $has_
 				</div>
 			</div>
 
+			<?php if ( empty( $args['payments'] ) ) : // With payments, contact details are collected at checkout. ?>
 			<fieldset class="wptb-step">
 				<legend class="wptb-step__title"><span class="wptb-step__num" aria-hidden="true">3</span> <?php esc_html_e( 'Your details', 'tour-booking' ); ?></legend>
 				<div class="wptb-field<?php echo $has_error( 'name' ) ? ' wptb-invalid' : ''; ?>">
@@ -155,6 +156,7 @@ $open_notes = '' !== (string) $values['notes'] || $has_error( 'notes' ) || $has_
 					</div>
 				</details>
 			</fieldset>
+			<?php endif; ?>
 
 			<?php if ( $args['price_display'] ) : ?>
 				<div class="wptb-summary" aria-live="polite">
@@ -171,11 +173,20 @@ $open_notes = '' !== (string) $values['notes'] || $has_error( 'notes' ) || $has_
 						<span><?php esc_html_e( 'Total', 'tour-booking' ); ?></span>
 						<strong class="wptb-summary__amount"><?php echo esc_html( $args['total_display'] ); ?></strong>
 					</div>
-					<p class="wptb-help"><?php esc_html_e( 'Nothing to pay now. This price is locked in with your request.', 'tour-booking' ); ?></p>
+					<?php if ( ! empty( $args['payments'] ) ) : ?>
+						<p class="wptb-help">
+							<?php
+							/* translators: %d: minutes */
+							echo esc_html( sprintf( __( 'Pay securely at checkout. Your seats are held for %d minutes once you continue, and the price is locked in.', 'tour-booking' ), (int) $args['hold_minutes'] ) );
+							?>
+						</p>
+					<?php else : ?>
+						<p class="wptb-help"><?php esc_html_e( 'Nothing to pay now. This price is locked in with your request.', 'tour-booking' ); ?></p>
+					<?php endif; ?>
 				</div>
 			<?php endif; ?>
 
-			<button type="submit" class="wp-element-button wptb-submit"><?php esc_html_e( 'Request booking', 'tour-booking' ); ?></button>
+			<button type="submit" class="wp-element-button wptb-submit"><?php echo esc_html( ! empty( $args['payments'] ) ? __( 'Continue to payment', 'tour-booking' ) : __( 'Request booking', 'tour-booking' ) ); ?></button>
 		</form>
 	<?php endif; ?>
 </section>

@@ -21,6 +21,13 @@ x-wp-config-extra: &wp-config-extra
     define( 'WP_ENVIRONMENT_TYPE', 'local' );
     define( 'WP_DEBUG_LOG', true );
     define( 'WP_DEBUG_DISPLAY', false );
+    // Scheduled jobs (seat-hold expiry, Action Scheduler) run from the `cron` service:
+    // WP-Cron's loopback request cannot reach the site from inside the container.
+    define( 'DISABLE_WP_CRON', true );
+    // WooCommerce + WP-CLI peak at ~130 MB, above the PHP images' 128M default.
+    define( 'WP_MEMORY_LIMIT', '256M' );
+  # Enables docker/mu-plugins/dev-test-gateway.php (fake card payments). Local only.
+  WPTB_DEV_GATEWAY: "1"
 
 services:
   db:
@@ -86,6 +93,9 @@ services:
       SETUP_DB_WAIT_TRIES: "${SETUP_DB_WAIT_TRIES:-60}"
       MAILPIT_UI_PORT: "${MAILPIT_UI_PORT:-8025}"
       DEMO_SITE: "${DEMO_SITE:-1}"
+      WOOCOMMERCE: "${WOOCOMMERCE:-1}"
+      MAILPIT_HOST: mailpit
+      MAILPIT_PORT: 1025
     volumes:
       - wp_data:/var/www/html
       - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
@@ -95,6 +105,30 @@ services:
       - ./docker/demo:/demo:ro
     entrypoint: ["bash", "/scripts/setup.sh"]
     restart: "no"
+
+  # System cron for WordPress (WP-Cron is disabled above): every 60 s runs due WP-Cron
+  # events and the Action Scheduler queue (seat-hold expiry, delayed test-gateway
+  # webhooks, WooCommerce housekeeping). Idles until setup has installed the site.
+  cron:
+    image: wordpress:cli-3.0.1-php8.3
+    user: "33:33"
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    environment:
+      <<: [*db-env, *wp-config-extra]
+      HOME: /tmp
+      WP_URL: "http://localhost:${WP_PORT:-8080}"
+      MAILPIT_HOST: mailpit
+      MAILPIT_PORT: 1025
+      CRON_INTERVAL: "${CRON_INTERVAL:-60}"
+    volumes:
+      - wp_data:/var/www/html
+      - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
+      - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ./docker/cron.sh:/scripts/cron.sh:ro
+    entrypoint: ["sh", "/scripts/cron.sh"]
+    restart: unless-stopped
 
   mailpit:
     image: axllent/mailpit:v1.28

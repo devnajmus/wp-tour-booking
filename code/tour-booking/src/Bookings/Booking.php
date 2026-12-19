@@ -32,7 +32,27 @@ final class Booking {
 		public readonly ?string $cancelled_at,
 		public readonly string $created_at,
 		public readonly string $updated_at,
+		public readonly ?int $order_id = null,
+		public readonly ?int $order_item_id = null,
+		public readonly ?string $expires_at = null,
+		public readonly ?string $paid_at = null,
+		public readonly string $cancel_reason = '',
+		public readonly string $refund_state = self::REFUND_NONE,
+		public readonly ?int $refund_id = null,
+		public readonly string $owner_token = '',
 	) {}
+
+	public const REFUND_NONE      = 'none';
+	public const REFUND_REQUESTED = 'requested';
+	public const REFUND_DONE      = 'done';
+	public const REFUND_FAILED    = 'failed';
+	/** Paid after the seats were lost (late payment, sold out): a person must refund or rebook. */
+	public const REFUND_DUE       = 'due';
+
+	/** A hold whose expiry time has passed at $now_utc ('Y-m-d H:i:s', UTC). */
+	public function hold_lapsed( string $now_utc ): bool {
+		return BookingStatus::Held === $this->status && null !== $this->expires_at && $this->expires_at <= $now_utc;
+	}
 
 	public static function from_row( object $row ): self {
 		return new self(
@@ -56,6 +76,14 @@ final class Booking {
 			$row->cancelled_at,
 			(string) $row->created_at,
 			(string) $row->updated_at,
+			isset( $row->order_id ) ? (int) $row->order_id : null,
+			isset( $row->order_item_id ) ? (int) $row->order_item_id : null,
+			$row->expires_at ?? null,
+			$row->paid_at ?? null,
+			(string) ( $row->cancel_reason ?? '' ),
+			(string) ( $row->refund_state ?? self::REFUND_NONE ),
+			isset( $row->refund_id ) ? (int) $row->refund_id : null,
+			(string) ( $row->owner_token ?? '' ),
 		);
 	}
 }

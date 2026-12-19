@@ -433,5 +433,41 @@
       "phone": "+81 90 0000 0000",
       "status": "pending"
     }
+  ],
+  "_comment_shop": "Task 2 demo shop data, loaded only when WooCommerce is active. Demo customers sign in at /my-account/ (passwords: see RUN.md; local demo values only). Each order is keyed by its booking's idempotency key. States: paid | awaiting_payment | failed | refunded | expired. Holds of awaiting/failed orders expire 60 minutes after seeding, as real ones do.",
+  "customers": [
+    {
+      "login": "maria",
+      "email": "maria.santos@example.com",
+      "password": "demo-customer",
+      "first_name": "Maria",
+      "last_name": "Santos",
+      "phone": "+1 555 0101",
+      "country": "US",
+      "city": "Boston",
+      "address_1": "12 Harbor Street",
+      "postcode": "02110"
+    },
+    {
+      "login": "david",
+      "email": "david.okafor@example.com",
+      "password": "demo-customer",
+      "first_name": "David",
+      "last_name": "Okafor",
+      "phone": "+1 555 0102",
+      "country": "US",
+      "city": "Chicago",
+      "address_1": "48 Lake Avenue",
+      "postcode": "60601"
+    }
+  ],
+  "orders": [
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f601", "customer": "maria", "tour": "florence-uffizi", "departure": 1, "seats": 2, "state": "paid" },
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f602", "customer": "maria", "tour": "rome-colosseum-forum", "departure": 0, "seats": 2, "state": "paid" },
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f603", "customer": "maria", "tour": "kyoto-arashiyama-bike", "departure": 1, "seats": 1, "state": "awaiting_payment" },
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f604", "customer": "maria", "tour": "douro-valley-3-day", "departure": 1, "seats": 2, "state": "refunded" },
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f605", "customer": "david", "tour": "iceland-golden-circle", "departure": 1, "seats": 3, "state": "paid" },
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f606", "customer": "david", "tour": "porto-wine-cellars", "departure": 1, "seats": 2, "state": "failed" },
+    { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f607", "customer": "david", "tour": "lisbon-old-town-walk", "departure": 2, "seats": 2, "state": "expired" }
   ]
 }

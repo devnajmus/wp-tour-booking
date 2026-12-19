@@ -44,6 +44,7 @@ abstract class TestCase extends \WP_UnitTestCase {
 				$this->mails[] = array(
 					'to'      => is_array( $atts['to'] ) ? implode( ',', $atts['to'] ) : (string) $atts['to'],
 					'subject' => (string) $atts['subject'],
+					'message' => (string) $atts['message'],
 				);
 				return true;
 			},

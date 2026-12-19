@@ -71,7 +71,15 @@ $duration = Format::duration( (int) $args['duration_days'] );
 						?>
 						</dd></div>
 					<div><dt><?php esc_html_e( 'How booking works', 'tour-booking' ); ?></dt>
-						<dd><?php esc_html_e( 'Your seats are held as soon as you send the request. Our team then confirms the booking by e-mail. No payment is taken online.', 'tour-booking' ); ?></dd></div>
+						<dd>
+							<?php
+							if ( \TourBooking\Commerce\Integration::payments_enabled() ) {
+								esc_html_e( 'Choose a date and pay securely online. Your seats are held while you check out and confirmed the moment your payment goes through. You can manage or cancel your booking from your account.', 'tour-booking' );
+							} else {
+								esc_html_e( 'Your seats are held as soon as you send the request. Our team then confirms the booking by e-mail. No payment is taken online.', 'tour-booking' );
+							}
+							?>
+						</dd></div>
 					<?php if ( $args['destinations'] ) : ?>
 						<div><dt><?php esc_html_e( 'More tours in', 'tour-booking' ); ?></dt>
 							<dd>

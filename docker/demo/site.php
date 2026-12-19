@@ -158,7 +158,7 @@ $home_content = '<!-- wp:cover {"url":"' . esc_url( $hero_url ) . '","alt":"Roof
 <!-- /wp:heading -->
 
 <!-- wp:paragraph {"align":"center","textColor":"base","fontSize":"large"} -->
-<p class="has-text-align-center has-base-color has-text-color has-large-font-size">Walking tours, food nights and day trips led by local guides. See live availability and request your seats in a minute.</p>
+<p class="has-text-align-center has-base-color has-text-color has-large-font-size">Walking tours, food nights and day trips led by local guides. See live availability and book your seats online in a minute.</p>
 <!-- /wp:paragraph -->
 
 <!-- wp:buttons {"className":"demo-hero__actions","layout":{"type":"flex","justifyContent":"center"}} -->

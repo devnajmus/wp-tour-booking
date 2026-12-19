@@ -12,6 +12,7 @@ use TourBooking\Admin\TourDetailsMetaBox;
 use TourBooking\Bookings\BookingRepository;
 use TourBooking\Bookings\BookingService;
 use TourBooking\Bookings\Reconciler;
+use TourBooking\Commerce\Integration;
 use TourBooking\Frontend\Blocks;
 use TourBooking\Frontend\BookingFormHandler;
 use TourBooking\Frontend\TemplateLoader;
@@ -41,6 +42,7 @@ final class Plugin {
 	private BookingService $bookings;
 	private TourSearch $search;
 	private TourLookup $lookup;
+	private ?Integration $commerce = null;
 
 	public static function instance(): self {
 		return self::$instance ??= new self();
@@ -78,7 +80,13 @@ final class Plugin {
 		$catalog->register_hooks();
 		( new Blocks( $catalog, $this->search, $this->rules ) )->register_hooks();
 		( new TemplateLoader() )->register_hooks();
-		( new BookingFormHandler( $this->bookings ) )->register_hooks();
+		// Task 2: WooCommerce payments and My Account bookings (soft dependency).
+		if ( Integration::woocommerce_active() ) {
+			$this->commerce = new Integration( $this->bookings, $this->booking_repository, $this->departures );
+			$this->commerce->register_hooks();
+		}
+
+		( new BookingFormHandler( $this->bookings, $this->commerce?->cart() ) )->register_hooks();
 
 		if ( is_admin() ) {
 			( new TourDetailsMetaBox( $this->departures, $this->rules ) )->register_hooks();
@@ -112,6 +120,11 @@ final class Plugin {
 
 	public function rules(): DepartureRules {
 		return $this->rules;
+	}
+
+	/** The WooCommerce integration, or null when WooCommerce is not active. */
+	public function commerce(): ?Integration {
+		return $this->commerce;
 	}
 
 	public function reconciler(): Reconciler {

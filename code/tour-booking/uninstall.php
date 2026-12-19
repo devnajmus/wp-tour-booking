@@ -29,11 +29,21 @@ foreach ( $wptb_term_ids as $wptb_term_id ) {
 
 \TourBooking\Install\Schema::drop();
 
-foreach ( array( 'wptb_delete_data_on_uninstall', 'wptb_currency', 'wptb_rate_limit', 'wptb_lookup_needs_rebuild' ) as $wptb_option ) {
+// The hidden WooCommerce booking product (orders keep their own copy of each line).
+$wptb_product_id = (int) get_option( 'wptb_wc_product_id' );
+if ( $wptb_product_id && function_exists( 'wc_get_product' ) ) {
+	$wptb_product = wc_get_product( $wptb_product_id );
+	if ( $wptb_product ) {
+		$wptb_product->delete( true );
+	}
+}
+
+foreach ( array( 'wptb_delete_data_on_uninstall', 'wptb_currency', 'wptb_rate_limit', 'wptb_lookup_needs_rebuild', 'wptb_payments', 'wptb_wc_product_id', 'wptb_hold_minutes', 'wptb_checkout_hold_minutes', 'wptb_customer_cancel_cutoff_hours' ) as $wptb_option ) {
 	delete_option( $wptb_option );
 }
 
 wp_clear_scheduled_hook( 'wptb_lookup_rebuild' );
+\TourBooking\Commerce\HoldSweeper::unschedule();
 
 foreach ( wp_roles()->role_objects as $wptb_role ) {
 	$wptb_role->remove_cap( 'manage_tour_bookings' );
