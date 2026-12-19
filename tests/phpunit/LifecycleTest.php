@@ -119,7 +119,7 @@ final class LifecycleTest extends TestCase {
 		$indexes = wp_list_pluck( $wpdb->get_results( 'SHOW INDEX FROM ' . Db::table( 'bookings' ) ), 'Key_name' ); // phpcs:ignore
 		$this->assertContains( 'order_id', $indexes );
 		$this->assertContains( 'status_expires', $indexes );
-		$this->assertSame( '1.2.0', Schema::VERSION );
+		$this->assertTrue( version_compare( Schema::VERSION, '1.2.0', '>=' ), 'later schemas keep the Task 2 columns' );
 	}
 
 	/**

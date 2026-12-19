@@ -268,6 +268,9 @@ $previous_payments = get_option( 'wptb_payments', null );
 update_option( 'wptb_payments', '0' );
 $created_orders = array();
 $created_users  = array();
+$sup_tour_id    = 0;
+$sup_sids       = array();
+$sim            = null;
 
 $tour_id = wp_insert_post(
 	array(
@@ -646,6 +649,263 @@ try {
 	check( 'only the late-paid booking is reported (refund due)', count( $expected ) >= 1 && ! $other, $other ? wp_json_encode( array_values( $other ) ) : count( $expected ) . ' expected report(s)' );
 	update_option( 'wptb_payments', '0' );
 
+	// K. Supplier synchronisation (Task 3) -----------------------------------------------------
+	echo "\nK. supplier: shared inventory, failures, payment consistency, reconciliation\n";
+	$module = $plugin->supplier();
+	if ( ! $module ) {
+		throw new RuntimeException( 'No supplier is configured on this site; section K needs it (SUPPLIER=1).' );
+	}
+	$sup_base   = rtrim( getenv( 'WPTB_SUPPLIER_BASE' ) ?: 'http://supplier:8080', '/' );
+	$sim_secret = static fn( string $name ): string => trim( (string) @file_get_contents( '/run/wptb-supplier-sim/' . $name ) ); // phpcs:ignore
+	$our_key    = trim( (string) @file_get_contents( '/run/wptb-supplier/agency.key' ) ); // phpcs:ignore
+	/** Parallel HTTP to absolute URLs: each [url, method, body string|array, headers]. */
+	$multi = static function ( array $specs ) use ( $host ): array {
+		$mh = curl_multi_init();
+		$hs = array();
+		foreach ( $specs as $i => [ $url, $method, $body, $headers ] ) {
+			$ch = curl_init( $url );
+			curl_setopt_array( $ch, array( CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_HTTPHEADER => $headers, CURLOPT_TIMEOUT => 90, CURLOPT_POSTFIELDS => is_array( $body ) ? http_build_query( $body ) : $body ) );
+			curl_multi_add_handle( $mh, $ch );
+			$hs[ $i ] = $ch;
+		}
+		do {
+			$st = curl_multi_exec( $mh, $running );
+			if ( $running ) {
+				curl_multi_select( $mh, 1.0 );
+			}
+		} while ( $running && CURLM_OK === $st );
+		$out = array();
+		foreach ( $hs as $i => $ch ) {
+			$location = (string) curl_getinfo( $ch, CURLINFO_REDIRECT_URL );
+			parse_str( (string) parse_url( $location, PHP_URL_QUERY ), $args );
+			$out[ $i ] = array( 'code' => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), 'body' => (string) curl_multi_getcontent( $ch ), 'args' => $args, 'location' => $location );
+			curl_multi_remove_handle( $mh, $ch );
+			curl_close( $ch );
+		}
+		curl_multi_close( $mh );
+		return $out;
+	};
+	$sup = static function ( string $method, string $path, ?array $body = null, array $headers = array() ) use ( $multi, $sup_base ): array {
+		$r = $multi( array( array( $sup_base . $path, $method, null === $body ? '' : (string) wp_json_encode( (object) $body ), array_merge( array( 'Content-Type: application/json' ), $headers ) ) ) )[0];
+		return array( $r['code'], (array) json_decode( $r['body'], true ) );
+	};
+	$sim       = static fn( string $action, array $body = array() ): array => $sup( 'POST', '/_sim/' . $action, $body, array( 'X-Admin-Token: ' . $sim_secret( 'admin.token' ) ) );
+	$agency_rq = static function ( string $agency, array $body, string $path = '/v1/holds' ) use ( $sup_base, $sim_secret, $our_key ): array {
+		$key = 'little-compass' === $agency ? $our_key : $sim_secret( $agency . '.key' );
+		return array( $sup_base . $path, 'POST', (string) wp_json_encode( (object) $body ), array( 'Content-Type: application/json', 'Authorization: Bearer ' . $key, 'Idempotency-Key: adv-' . wp_generate_password( 16, false, false ) ) );
+	};
+	$sup_dep   = static function ( string $sid ) use ( $sim ): array {
+		[ , $state ] = $sim( 'state' );
+		$row         = current( array_filter( $state['departures'] ?? array(), static fn( $d ) => $d['id'] === $sid ) ) ?: array();
+		$ours        = 0;
+		$total_alloc = 0;
+		foreach ( $state['allocations'] ?? array() as $a ) {
+			if ( $a['departure_id'] === $sid ) {
+				$total_alloc += (int) $a['seats'];
+				$ours        += 'little-compass' === $a['code'] ? (int) $a['seats'] : 0;
+			}
+		}
+		return array( 'capacity' => (int) ( $row['capacity'] ?? 0 ), 'used' => (int) ( $row['held'] ?? 0 ) + (int) ( $row['booked'] ?? 0 ), 'ours' => $ours, 'alloc' => $total_alloc );
+	};
+	$reset_breaker = static fn() => delete_option( \TourBooking\Supplier\CircuitBreaker::OPTION );
+	$product       = 'ADV-' . strtoupper( wp_generate_password( 6, false, false ) );
+	$sup_tour_id   = wp_insert_post( array( 'post_type' => TourPostType::POST_TYPE, 'post_status' => 'publish', 'post_title' => 'Adversarial supplier tour ' . gmdate( 'His' ), 'meta_input' => array( TourPostType::META_PRICE => '20.00', TourPostType::META_MAX_PER_BOOKING => 10, \TourBooking\Supplier\AvailabilitySync::PRODUCT_META => $product ) ) );
+	$sup_sids      = array();
+	$mk_linked     = static function ( string $time, int $capacity ) use ( $sim, $product, $date, $module, &$sup_sids ): array {
+		[ $code, $body ] = $sim( 'departure', array( 'product_id' => $product, 'start_date' => $date, 'start_time' => $time, 'capacity' => $capacity ) );
+		$sid             = (string) ( $body['departure']['id'] ?? '' );
+		$sup_sids[]      = $sid;
+		$module->sync()->forget_products();
+		$module->sync()->pull();
+		return array( (int) $module->bookings()->store()->departure_id_for( $sid ), $sid );
+	};
+	$sup_form = static fn( int $dep, string $email, int $n = 1 ) => form( $dep, array( 'email' => $email, 'seats' => (string) $n ) );
+	$worker   = static function () use ( $module, $wpdb, $sup_tour_id ): void {
+		$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT b.id FROM ' . Db::table( 'bookings' ) . ' b JOIN ' . Db::table( 'departures' ) . ' d ON d.id = b.departure_id WHERE d.tour_id = %d', $sup_tour_id ) ); // phpcs:ignore
+		foreach ( $ids as $id ) {
+			$module->bookings()->store()->mark_due( (int) $id, current_time( 'mysql', true ) );
+		}
+		$module->worker()->process_due( 30.0 );
+	};
+	update_option( 'wptb_payments', '0' );
+	$reset_breaker();
+	$sim( 'faults', array( 'mode' => 'clear' ) );
+
+	echo "K1. 30 of our customers and 5 other-agency API holds race for 8 shared seats\n";
+	[ $k1, $k1_sid ] = $mk_linked( '08:00:00', 8 );
+	check( 'supplier departure imported and linked (capacity = our share)', $k1 > 0 && 8 === $departures->find( $k1 )->capacity, 'departure #' . $k1 );
+	$specs = array();
+	foreach ( range( 1, 30 ) as $i ) {
+		$specs[] = array( $base . '/wp-admin/admin-post.php', 'POST', $sup_form( $k1, "k1.{$i}@example.com" ), array( 'Host: ' . $host ) );
+		if ( $i <= 5 ) { // Rivals can take at most 5 of the 8 seats, so both sides sell.
+			$specs[] = $agency_rq( 0 === $i % 2 ? 'globetrotter' : 'wanderlust', array( 'departure_id' => $k1_sid, 'seats' => 1, 'agency_reference' => 'RIV-' . $i . '-' . wp_generate_password( 6, false, false ), 'ttl_seconds' => 3600 ) );
+		}
+	}
+	$responses = $multi( $specs );
+	$ours      = array_filter( $responses, static fn( $r ) => 303 === $r['code'] );
+	$counts    = outcome_counts( $ours );
+	$sd        = $sup_dep( $k1_sid );
+	$booked    = $counts['booked'] ?? 0;
+	check( 'supplier never oversold across agencies; the seats sold out', 8 === $sd['used'] && $sd['alloc'] <= 8, 'used=' . $sd['used'] . '/8, ours=' . $sd['ours'] );
+	check( 'our confirmed requests == our seats at the supplier == local seats', $booked > 0 && $booked === $sd['ours'] && $sd['ours'] === $seats( $k1 ), "booked={$booked}, supplier={$sd['ours']}, local=" . $seats( $k1 ) );
+	check( 'everyone else refused cleanly (sold out), nothing left half-booked', 30 === $booked + ( $counts['supplier_sold_out'] ?? 0 ) + ( $counts['sold_out'] ?? 0 ), fmt( $counts ) );
+	$limbo = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . Db::table( 'bookings' ) . " WHERE departure_id = %d AND status IN ('held','pending','confirmed') AND supplier_state <> 'held'", $k1 ) ); // phpcs:ignore
+	check( 'every seat-holding booking has a live supplier hold', 0 === $limbo, "unsecured={$limbo}" );
+
+	echo "\nK2. another agency sells the last seat while pings are off (our mirror is stale)\n";
+	[ $k2, $k2_sid ] = $mk_linked( '09:30:00', 2 );
+	$sim( 'pings', array( 'enabled' => false ) );
+	sleep( 2 ); // Let a ping already on its way (for the new departure) arrive before the rival sale.
+	$module->sync()->pull();
+	$multi( array( $agency_rq( 'globetrotter', array( 'departure_id' => $k2_sid, 'seats' => 1, 'agency_reference' => 'RIV-K2-' . wp_generate_password( 6, false, false ) ) ) ) );
+	check( 'mirror still shows 2 seats (stale, as intended for this test)', 2 === $departures->find( $k2 )->seats_left() );
+	$r   = post_parallel( array( $sup_form( $k2, 'k2@example.com', 2 ) ) )[0];
+	$k2b = $booking_of( $k2 );
+	check( 'customer told "just sold", nothing booked', 'supplier_sold_out' === ( $r['args']['wptb_error'] ?? '' ), $r['args']['wptb_error'] ?? 'booked' );
+	check( 'local booking cancelled, no seat leaked', $k2b && 'cancelled' === $k2b->status && 'supplier_sold_out' === $k2b->cancel_reason && 0 === $seats( $k2 ), $k2b ? $k2b->status . '/' . $k2b->cancel_reason : 'none' );
+	check( 'mirror corrected from the refusal itself (1 seat left)', 1 === $departures->find( $k2 )->capacity, 'capacity=' . $departures->find( $k2 )->capacity );
+	check( 'no e-mail for the refused attempt', 0 === $mailpit_query( 'to:"k2@example.com"' ) );
+	$sim( 'pings', array( 'enabled' => true ) );
+
+	echo "\nK3. supplier down: fail fast and closed, browsing keeps working, recovery\n";
+	[ $k3, $k3_sid ] = $mk_linked( '10:30:00', 6 );
+	$sim( 'faults', array( 'mode' => 'down', 'scope' => 'all' ) );
+	$t0        = microtime( true );
+	$responses = array();
+	foreach ( range( 1, 5 ) as $i ) {
+		$responses[] = post_parallel( array( $sup_form( $k3, "k3.{$i}@example.com" ) ) )[0];
+	}
+	$elapsed = microtime( true ) - $t0;
+	check( 'all 5 attempts refused as "temporarily unavailable"', 5 === ( outcome_counts( $responses )['supplier_unavailable'] ?? 0 ), fmt( outcome_counts( $responses ) ) );
+	check( 'no local seat held, nothing at the supplier', 0 === $seats( $k3 ) && 0 === $sup_dep( $k3_sid )['ours'] );
+	wp_cache_flush(); // The breaker lives in an option other processes changed.
+	check( 'circuit opened (later attempts did not wait for the supplier)', get_option( \TourBooking\Supplier\CircuitBreaker::OPTION )['open_until'] > time() && $elapsed < 20, sprintf( '%.1fs for 5 attempts', $elapsed ) );
+	$page = req( 'GET', path_of( (string) get_permalink( $sup_tour_id ) ) );
+	check( 'tour page still served from the mirror during the outage', 200 === $page['code'] && str_contains( $page['body'], 'wptb-booking' ), 'HTTP ' . $page['code'] );
+	$sim( 'faults', array( 'mode' => 'clear' ) );
+	$reset_breaker();
+	$r = post_parallel( array( $sup_form( $k3, 'k3.ok@example.com' ) ) )[0];
+	check( 'after recovery the next booking succeeds', isset( $r['args']['wptb_booking'] ) && 1 === $sup_dep( $k3_sid )['ours'], $r['args']['wptb_error'] ?? 'booked' );
+
+	echo "\nK4. ambiguous failures: response lost after commit, and timeouts\n";
+	[ $k4, $k4_sid ] = $mk_linked( '11:30:00', 6 );
+	[ , $before ]    = $sim( 'requests' );
+	$sim( 'faults', array( 'mode' => 'commit_then_drop', 'scope' => 'holds.create', 'count' => 1 ) );
+	$r = post_parallel( array( $sup_form( $k4, 'k4@example.com', 2 ) ) )[0];
+	[ , $log ] = $sim( 'requests', array( 'since' => $before['last_id'] ) );
+	$creates   = array_filter( $log['requests'], static fn( $q ) => 'little-compass' === $q['agency'] && 'holds.create' === $q['route'] );
+	$replayed  = array_sum( array_map( static fn( $q ) => (int) $q['n'], array_filter( $creates, static fn( $q ) => 1 === (int) $q['replayed'] ) ) );
+	check( 'lost response retried with the same key -> booked', isset( $r['args']['wptb_booking'] ), $r['args']['wptb_error'] ?? 'booked' );
+	check( 'exactly one supplier hold (the retry was a replay)', 2 === $sup_dep( $k4_sid )['ours'] && 2 === $seats( $k4 ) && 1 === $replayed, 'supplier=' . $sup_dep( $k4_sid )['ours'] . ", replayed={$replayed}" );
+	$reset_breaker();
+	$sim( 'faults', array( 'mode' => 'slow', 'scope' => 'holds.create', 'count' => 2, 'param' => 4500 ) );
+	$r   = post_parallel( array( $sup_form( $k4, 'k4.slow@example.com', 3 ) ) )[0];
+	$k4s = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Db::table( 'bookings' ) . " WHERE departure_id = %d AND customer_email = 'k4.slow@example.com'", $k4 ) ); // phpcs:ignore
+	check( 'timeouts: customer told to retry, local booking cancelled', 'supplier_unavailable' === ( $r['args']['wptb_error'] ?? '' ) && $k4s && 'cancelled' === $k4s->status, $r['args']['wptb_error'] ?? 'booked' );
+	sleep( 6 ); // Let the slow supplier requests finish committing (or be refused by the closed reference).
+	$sim( 'faults', array( 'mode' => 'clear' ) );
+	$reset_breaker();
+	$worker();
+	$k4s = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Db::table( 'bookings' ) . ' WHERE id = %d', $k4s->id ) ); // phpcs:ignore
+	check( 'worker released whatever the timed-out request created', 'released' === $k4s->supplier_state && 2 === $sup_dep( $k4_sid )['ours'] && 2 === $seats( $k4 ), $k4s->supplier_state . ', supplier=' . $sup_dep( $k4_sid )['ours'] );
+
+	echo "\nK5. paid while the supplier cannot confirm, then recovery\n";
+	update_option( 'wptb_payments', '1' );
+	$commerce = $plugin->commerce();
+	[ $k5, $k5_sid ] = $mk_linked( '12:30:00', 4 );
+	$k5_user  = $customer( 'k5' );
+	[ $b5, $o5 ] = $shop_order( $k5, $k5_user, 2 );
+	check( 'checkout extended the supplier hold beyond the payment window', 'held' === $b5->supplier_state && strtotime( $b5->supplier_hold_expires_at . ' UTC' ) >= strtotime( $b5->expires_at . ' UTC' ) + 600, $b5->supplier_hold_expires_at . ' vs ' . $b5->expires_at );
+	$sim( 'faults', array( 'mode' => 'down', 'scope' => 'holds.confirm' ) );
+	req_parallel( array_fill( 0, 3, array( 'POST', '/?wc-api=wptb_dev_gateway', $signed( $o5->get_id(), 'paid' ) ) ) );
+	$b5 = $fresh( $b5->id );
+	check( 'payment kept: booking confirmed locally, supplier confirmation pending', 'confirmed' === $b5->status->value && 'held' === $b5->supplier_state && 'none' === $b5->refund_state, $b5->status->value . '/' . $b5->supplier_state );
+	check( 'never cancelled or refunded because of the outage', 0 === count( $order( $o5->get_id() )->get_refunds() ) && $order( $o5->get_id() )->is_paid() );
+	$page = req( 'GET', path_of( \TourBooking\Commerce\AccountEndpoint::booking_url( $b5->booking_ref ) ), array(), session_for( $k5_user )['cookies'] );
+	check( 'customer sees "confirming with the tour operator"', str_contains( $page['body'], 'confirming your seats with the tour operator' ) );
+	check( 'no "Booking confirmed" e-mail yet', 0 === $mailpit( 'Booking confirmed: ' . $b5->booking_ref ) );
+	$sim( 'faults', array( 'mode' => 'clear' ) );
+	$reset_breaker();
+	$worker();
+	$worker();
+	$b5 = $fresh( $b5->id );
+	check( 'recovered: confirmed at the supplier', 'confirmed' === $b5->supplier_state && 2 === $sup_dep( $k5_sid )['ours'], $b5->supplier_state );
+	check( 'exactly one "Booking confirmed" e-mail', 1 === $mailpit( 'Booking confirmed: ' . $b5->booking_ref ), 'mails=' . $mailpit( 'Booking confirmed: ' . $b5->booking_ref ) );
+
+	echo "\nK6. paid, but our supplier hold lapsed and another agency took the seats\n";
+	[ $k6, $k6_sid ] = $mk_linked( '13:30:00', 3 );
+	$k6_user   = $customer( 'k6' );
+	[ $b6, $o6 ] = $shop_order( $k6, $k6_user, 2 );
+	$sim( 'expire', array( 'agency_reference' => $b6->supplier_reference ) );
+	$multi( array( $agency_rq( 'wanderlust', array( 'departure_id' => $k6_sid, 'seats' => 3, 'agency_reference' => 'RIV-K6-' . wp_generate_password( 6, false, false ) ) ) ) );
+	req_parallel( array_fill( 0, 5, array( 'POST', '/?wc-api=wptb_dev_gateway', $signed( $o6->get_id(), 'paid' ) ) ) );
+	$b6      = $fresh( $b6->id );
+	$refunds = $order( $o6->get_id() )->get_refunds();
+	check( 'booking cancelled as refused by the supplier, seats released', 'cancelled' === $b6->status->value && 'supplier_rejected' === $b6->cancel_reason && 0 === $seats( $k6 ), $b6->status->value . '/' . $b6->cancel_reason );
+	check( 'refunded automatically, exactly once', 1 === count( $refunds ) && 'done' === $b6->refund_state, count( $refunds ) . ' refund(s), ' . $b6->refund_state );
+	check( 'customer told once (with the refund), admin alerted once', 1 === $mailpit( 'We could not confirm your booking ' . $b6->booking_ref ) && 1 === $mailpit( 'Action needed: supplier refused booking ' . $b6->booking_ref ) );
+	check( 'no generic "Booking cancelled" e-mail', 0 === $mailpit( 'Booking cancelled: ' . $b6->booking_ref ) );
+	check( 'supplier not oversold, nothing of ours left there', 3 === $sup_dep( $k6_sid )['used'] && 0 === $sup_dep( $k6_sid )['ours'] );
+
+	echo "\nK7. pings: forged, stale and duplicated; reordered snapshots\n";
+	$secret = defined( 'WPTB_SUPPLIER_PING_SECRET' ) ? WPTB_SUPPLIER_PING_SECRET : '';
+	$ping   = static fn( string $sig ) => array( 'POST', '/?rest_route=/tour-booking/v1/supplier/ping', '', array(), array( 'X-Supplier-Signature: ' . $sig ) );
+	$forged = req( ...$ping( \TourBooking\Supplier\PingController::sign( '', 'not-the-secret', time() ) ) );
+	$stale  = req( ...$ping( \TourBooking\Supplier\PingController::sign( '', $secret, time() - 1000 ) ) );
+	$storm  = req_parallel( array_fill( 0, 10, $ping( \TourBooking\Supplier\PingController::sign( '', $secret, time() ) ) ) );
+	check( 'forged and stale signatures refused (401)', 401 === $forged['code'] && 401 === $stale['code'] );
+	check( '10 duplicate valid pings all accepted (coalesced pulls)', 10 === count( array_filter( $storm, static fn( $r ) => 204 === $r['code'] ) ), implode( ',', array_column( $storm, 'code' ) ) );
+	$snap = current( array_filter( $module->bookings()->api()->departures( array( 'product' => $product ) )->body['departures'] ?? array(), static fn( $d ) => $d['id'] === $k3_sid ) );
+	$cap  = $departures->find( $k3 )->capacity;
+	$old  = array_merge( $snap, array( 'version' => (int) $snap['version'] - 1, 'available' => 99 ) );
+	$module->bookings()->store()->apply_snapshot( $old, current_time( 'mysql', true ) );
+	$module->bookings()->store()->apply_snapshot( $snap, current_time( 'mysql', true ) );
+	check( 'older snapshot ignored, duplicate harmless', $cap === $departures->find( $k3 )->capacity, "capacity {$cap} -> " . $departures->find( $k3 )->capacity );
+
+	echo "\nK8. 10 parallel self-cancellations of a paid, supplier-confirmed booking\n";
+	[ $k8, $k8_sid ] = $mk_linked( '14:30:00', 5 );
+	$k8_user     = $customer( 'k8' );
+	[ $b8, $o8 ] = $shop_order( $k8, $k8_user, 2 );
+	req( 'POST', '/?wc-api=wptb_dev_gateway', $signed( $o8->get_id(), 'paid' ) );
+	check( 'confirmed at the supplier right after payment', 'confirmed' === $fresh( $b8->id )->supplier_state, $fresh( $b8->id )->supplier_state );
+	[ , $before ] = $sim( 'requests' );
+	$session      = session_for( $k8_user );
+	$cancel       = array( \TourBooking\Commerce\AccountEndpoint::ACTION_FIELD => 'cancel', '_wpnonce' => nonce_for( $session, \TourBooking\Commerce\AccountEndpoint::nonce_action( 'cancel', $b8->id ) ) );
+	req_parallel( array_fill( 0, 10, array( 'POST', path_of( \TourBooking\Commerce\AccountEndpoint::booking_url( $b8->booking_ref ) ), $cancel, $session['cookies'] ) ) );
+	$worker();
+	$b8 = $fresh( $b8->id );
+	[ , $log ] = $sim( 'requests', array( 'since' => $before['last_id'] ) );
+	$cancels   = array_sum( array_map( static fn( $q ) => (int) $q['n'], array_filter( $log['requests'], static fn( $q ) => 'holds.cancel' === $q['route'] && 0 === (int) $q['replayed'] && 200 === (int) $q['status'] ) ) );
+	check( 'one refund, one supplier cancellation, seats back everywhere', 1 === count( $order( $o8->get_id() )->get_refunds() ) && 1 === $cancels && 'released' === $b8->supplier_state && 0 === $sup_dep( $k8_sid )['ours'] && 0 === $seats( $k8 ), "cancels={$cancels}, state={$b8->supplier_state}" );
+
+	echo "\nK9. reconciliation finds and repairs orphaned and missing supplier reservations\n";
+	$orphan_ref = $b8->booking_ref . '-7'; // A stale reference of a cancelled booking.
+	$multi( array( $agency_rq( 'little-compass', array( 'departure_id' => $k8_sid, 'seats' => 1, 'agency_reference' => $orphan_ref ) ) ) );
+	$live = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Db::table( 'bookings' ) . " WHERE departure_id = %d AND customer_email = 'k3.ok@example.com'", $k3 ) ); // phpcs:ignore
+	check( 'setup: the booking made after the K3 recovery holds supplier seats', $live && 'held' === $live->supplier_state, $live ? $live->supplier_state : 'none' );
+	$sim( 'expire', array( 'agency_reference' => $live->supplier_reference ) );
+	$ours_refs = static fn( array $problems ) => array_values( array_filter( $problems, static fn( $p ) => in_array( $p['ref'], array( $b8->booking_ref, $live->booking_ref ), true ) ) );
+	$report    = $ours_refs( $module->reconciler()->check( false )['problems'] );
+	$types     = array_column( $report, 'type' );
+	check( 'orphan and missing reservation reported', in_array( 'supplier_orphan', $types, true ) && in_array( 'supplier_missing', $types, true ), implode( ',', $types ) );
+	$module->reconciler()->check( true );
+	$after = $ours_refs( $module->reconciler()->check( false )['problems'] );
+	$live2 = $fresh( (int) $live->id );
+	check( 'after --fix: orphan released, missing booking held again under a new reference', ! $after && 'held' === $live2->supplier_state && $live2->supplier_reference !== $live->supplier_reference && 0 === $sup_dep( $k8_sid )['ours'], $after ? wp_json_encode( $after ) : (string) $live2->supplier_reference );
+
+	echo "\nK10. invariants across every supplier-linked departure used above\n";
+	$worker();
+	$bad = array();
+	foreach ( $sup_sids as $sid ) {
+		$local = $module->bookings()->store()->departure_id_for( $sid );
+		$sd    = $sup_dep( $sid );
+		if ( $sd['used'] > $sd['capacity'] || $sd['ours'] !== $seats( (int) $local ) ) {
+			$bad[] = "{$sid}: used {$sd['used']}/{$sd['capacity']}, ours {$sd['ours']}, local " . $seats( (int) $local );
+		}
+	}
+	check( 'supplier never oversold; our supplier seats == local seats everywhere', ! $bad, $bad ? implode( '; ', $bad ) : count( $sup_sids ) . ' departures' );
+	update_option( 'wptb_payments', '0' );
+
 	// H. Global invariant -----------------------------------------------------------------
 	echo "\nH. inventory invariant after all attacks\n";
 	$drift = ( new \TourBooking\Bookings\Reconciler() )->drift();
@@ -680,6 +940,27 @@ try {
 		$wpdb->query( 'DELETE FROM ' . Db::table( 'departures' ) . " WHERE id IN ({$in})" ); // phpcs:ignore
 	}
 	wp_delete_post( $tour_id, true );
+	if ( $sup_tour_id ) {
+		// Section K: close the throw-away supplier departures (releases every hold on them)
+		// and remove the local tour, departures and bookings it created.
+		foreach ( $sup_sids as $sid ) {
+			if ( $sim ) {
+				$sim( 'close', array( 'departure_id' => $sid ) );
+			}
+		}
+		if ( $sim ) {
+			$sim( 'faults', array( 'mode' => 'clear' ) );
+			$sim( 'pings', array( 'enabled' => true ) );
+		}
+		delete_option( \TourBooking\Supplier\CircuitBreaker::OPTION );
+		$dep_ids = $wpdb->get_col( $wpdb->prepare( 'SELECT id FROM ' . Db::table( 'departures' ) . ' WHERE tour_id = %d', $sup_tour_id ) );
+		if ( $dep_ids ) {
+			$in = implode( ',', array_map( 'intval', $dep_ids ) );
+			$wpdb->query( 'DELETE FROM ' . Db::table( 'bookings' ) . " WHERE departure_id IN ({$in})" ); // phpcs:ignore
+			$wpdb->query( 'DELETE FROM ' . Db::table( 'departures' ) . " WHERE id IN ({$in})" ); // phpcs:ignore
+		}
+		wp_delete_post( $sup_tour_id, true );
+	}
 	$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient\\_wptb\\_rl\\_%' OR option_name LIKE '\\_transient\\_timeout\\_wptb\\_rl\\_%'" ); // phpcs:ignore
 	null === $previous_rate_limit ? delete_option( 'wptb_rate_limit' ) : update_option( 'wptb_rate_limit', $previous_rate_limit );
 }

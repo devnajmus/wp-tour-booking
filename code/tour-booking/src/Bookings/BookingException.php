@@ -20,6 +20,10 @@ class BookingException extends \RuntimeException {
 	public const INVENTORY_INTEGRITY = 'inventory_integrity';
 	public const STORAGE_FAILURE     = 'storage_failure';
 	public const VALIDATION          = 'validation';
+	/** Task 3: the supplier refused the seats (another agency took them, or the departure closed). */
+	public const SUPPLIER_SOLD_OUT = 'supplier_sold_out';
+	/** Task 3: the supplier could not be reached or did not answer in time. Nothing is held. */
+	public const SUPPLIER_UNAVAILABLE = 'supplier_unavailable';
 
 	public function __construct( private string $error_code, string $message = '', ?\Throwable $previous = null ) {
 		parent::__construct( '' !== $message ? $message : $error_code, 0, $previous );
@@ -54,6 +58,14 @@ class BookingException extends \RuntimeException {
 			self::INVENTORY_INTEGRITY,
 			sprintf( 'Seat counter for booking #%d is inconsistent; nothing was changed. Run `wp tour-booking reconcile`.', $booking_id )
 		);
+	}
+
+	public static function supplier_sold_out(): self {
+		return new self( self::SUPPLIER_SOLD_OUT, 'The tour operator has no seats left for this departure.' );
+	}
+
+	public static function supplier_unavailable(): self {
+		return new self( self::SUPPLIER_UNAVAILABLE, 'The tour operator could not be reached. Nothing was booked.' );
 	}
 
 	public static function storage_failure( \Throwable $previous ): self {

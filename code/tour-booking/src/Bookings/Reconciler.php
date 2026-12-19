@@ -77,6 +77,14 @@ final class Reconciler {
 			);
 			if ( 1 === $changed ) {
 				$result['fixed'][] = $row['departure_id'];
+				// Task 3: a supplier-linked departure's capacity is derived from the counter.
+				Db::execute(
+					$wpdb->prepare(
+						"UPDATE {$table} SET capacity = GREATEST(seats_reserved, LEAST(65535, supplier_held_by_us + supplier_available))
+						 WHERE id = %d AND supplier_departure_id IS NOT NULL AND supplier_available IS NOT NULL AND supplier_held_by_us IS NOT NULL", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+						$row['departure_id']
+					)
+				);
 			}
 		}
 		return $result;

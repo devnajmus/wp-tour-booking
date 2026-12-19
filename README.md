@@ -1,18 +1,18 @@
 # Tour Booking — WordPress plugin
 
-A custom WordPress plugin for a tour company: tours with scheduled departures, a public booking form and an admin workflow. It is built incrementally over four tasks; this README covers **Task 0 (Foundation)**, **Task 1 (Search and blocks)** and **Task 2 (WooCommerce payment and My Account bookings)**.
+A custom WordPress plugin for a tour company: tours with scheduled departures, a public booking form and an admin workflow. It is built incrementally over four tasks; this README covers **Task 0 (Foundation)**, **Task 1 (Search and blocks)**, **Task 2 (WooCommerce payment and My Account bookings)** and **Task 3 (Supplier availability synchronisation)**.
 
 - **How to run:** [RUN.md](RUN.md). In short: `./bin/up.sh`, then http://localhost:8080.
 - **Plugin code:** [`code/tour-booking/`](code/tour-booking)
-- **Tests:** [`tests/`](tests). PHPUnit integration (212 tests with WooCommerce, run in three configurations), an adversarial HTTP/concurrency suite (76 checks), a fresh-start smoke test (58 checks, in an isolated compose project) and a query benchmark with EXPLAIN plans ([`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)).
+- **Tests:** [`tests/`](tests). PHPUnit integration (243 tests with WooCommerce, run in three configurations), an adversarial HTTP/concurrency suite (116 checks), a fresh-start smoke test (75 checks, in an isolated compose project) and a query benchmark with EXPLAIN plans ([`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)).
 - **Seed data:** [`fixtures/tours.json`](fixtures/tours.json) plus photos in [`fixtures/images/`](fixtures/images), loaded by `wp tour-booking seed`.
 
 | Task | Status |
 |---|---|
 | 0 — Foundation: list tours, take bookings | **Done** (tag `task-0`) |
 | 1 — Search by destination/date/price + Gutenberg block | **Done** (tag `task-1`) |
-| 2 — WooCommerce payment + "My bookings" | **Done** (this commit, tag `task-2`) |
-| 3 — Supplier availability sync (mock supplier API) | Not started |
+| 2 — WooCommerce payment + "My bookings" | **Done** (tag `task-2`) |
+| 3 — Supplier availability sync (mock supplier API) | **Done** (this commit, tag `task-3`) |
 
 ---
 
@@ -90,6 +90,25 @@ A custom WordPress plugin for a tour company: tours with scheduled departures, a
 - A **`cron` service** in Docker Compose runs WP-Cron and Action Scheduler every 60 seconds (`DISABLE_WP_CRON`). In this Docker setup WordPress cannot reach itself over HTTP, so WP-Cron's loopback never fired.
 - **Local test gateway** (dev only, §4a). Demo customers `maria` and `david` have orders in every state (RUN.md).
 
+## 1c. What Task 3 delivers
+
+The tour company resells most of its tours from a **tour supplier** ("Atlas Excursions", a mock built for this task) whose seats are also sold by other agencies. For those tours **the supplier owns the inventory**; our database keeps a fast local copy for browsing and search, and every sale is secured by a hold at the supplier before the customer can pay. Details in §4b.
+
+**Customers**
+- **8 of the 10 tours are sold from the supplier**; the Lisbon Old Town Walking Tour and the Trastevere Food Tour by Night stay agency-operated, exactly as in Tasks 0–2.
+- **Availability follows the supplier within seconds.** When another agency sells seats, the supplier pings us, we pull the change, and the date shows fewer seats or *Sold out*, drops out of date searches and is disabled in the booking form. Polling every minute catches anything a ping missed.
+- **No overbooking across agencies.** *Continue to payment* first takes a hold at the supplier. If another agency got there first (our copy was a few seconds old): "Sorry, those seats were just sold …", the availability is refreshed and nothing is held or charged.
+- **Supplier down → nothing is sold, everything else works.** Browsing and search keep working from the local copy. A new booking says "We could not confirm availability with the tour operator just now, so nothing was booked", and placing an order says "your seats are still held … You have not been charged". No money is ever taken without a live supplier hold.
+- **"Confirmed" means confirmed by the supplier.** After payment the booking shows *Confirming* ("Payment received – we are confirming your seats with the tour operator"). The *Booking confirmed* e-mail is sent once the supplier confirms: right away normally, or when the supplier comes back after an outage. A supplier outage never cancels or refunds a paid booking.
+- **If the supplier definitively refuses a paid booking** (its seats were lost and are gone at the supplier), the booking is cancelled and **refunded automatically, once**. The customer gets one "We could not confirm your booking …" e-mail with the refund amount, and My Account explains it.
+
+**Admins and operations**
+- The tour editor shows supplier departures read-only: supplier id, "N free + M ours at supplier", status and last sync. Capacity, status and delete are refused on the server for those rows.
+- *Action needed* e-mails: a booking refused by the supplier after payment (with the refund result), a paid booking the supplier has not confirmed for over two hours, and a pending booking whose supplier hold reached the supplier's maximum hold time.
+- `wp tour-booking supplier-status | supplier-sync | supplier-worker | supplier-reconcile [--fix]`. Reconcile compares our bookings with the supplier's reservations, and our departures with the supplier's (§4b).
+- **The mock supplier is part of `./bin/up.sh`**: a `supplier` service (plain PHP + SQLite, no build) that seeds its products, departures and other agencies' sales from `fixtures/tours.json`, issues our credentials and drives the "other agencies". `./bin/supplier.sh` reproduces the scenarios: another agency sells the last seat, the supplier goes down, confirmation fails after payment (RUN.md).
+- `SUPPLIER=0 ./bin/up.sh` runs the Task 2 site without the supplier.
+
 ## 2. Architecture
 
 ```
@@ -112,6 +131,11 @@ code/tour-booking/
 │   │                           pricing, ownership, checkout validation), OrderSync (order/payment/refund events → BookingService),
 │   │                           HoldSweeper (Action Scheduler), CustomerCancellation (policy, refund once), AccountEndpoint
 │   │                           (My Account › Bookings), OrderReconciler
+│   ├── Supplier/ (Task 3)      Module (wiring, only when configured), SupplierClient + HttpSupplierClient + SupplierApi
+│   │                           (typed calls, idempotency keys, timeouts), CircuitBreaker, AvailabilitySync (mirror: pull,
+│   │                           snapshots, epoch), SupplierBookings (hold + converge: the one place that talks to the supplier
+│   │                           about a booking), SupplierStore (supplier columns, CAS), SupplierWorker (WP-Cron queue),
+│   │                           PingController (signed "changed" ping), SupplierReconciler
 │   ├── Notifications/Mailer.php
 │   └── Cli/                    Commands, Seeder, ShopSeeder (demo customers and orders)
 ├── blocks/                     tours/ and tour-search/: block.json + editor script (plain wp.* globals, no build step)
@@ -123,6 +147,9 @@ docker/demo/site.php            DEMO ONLY, not part of the plugin: brand, home p
 docker/mu-plugins/dev-test-gateway.php   DEV ONLY, not part of the plugin: guarded loader for the local test payment gateway
                                 (dev-test-gateway/gateway.php, blocks.js), §4a
 docker/cron.sh                  the compose `cron` service: WP-Cron + Action Scheduler every 60 s, once setup has finished
+supplier/                       Task 3 MOCK SUPPLIER, not part of the plugin: api.php (all API logic in sup_dispatch(), also
+                                used in-process by PHPUnit), lib.php + init.php (SQLite schema, seed, credentials),
+                                index.php (php -S router), notifier.php (signed pings), cli.php (bin/supplier.sh)
 tests/perf/benchmark.php        search benchmark (separate database), writes tests/perf/RESULTS.md
 ```
 
@@ -132,7 +159,7 @@ tests/perf/benchmark.php        search benchmark (separate database), writes tes
 - **Repositories** own all SQL, always through `$wpdb->prepare`.
 - **`BookingService`** owns the business rules and transactions.
 - **Admin and Frontend classes** own HTTP concerns: nonces, capabilities, sanitising and escaping.
-- Tasks 2 and 3 plug into `BookingService`, not into forms. It exposes `wptb_booking_before_commit` (inside the transaction) and `wptb_booking_created/confirmed/cancelled/expired` (after commit). Task 2's WooCommerce code never moves a seat itself: every order, payment and refund event becomes a `BookingService` call (§4a).
+- Tasks 2 and 3 plug into `BookingService`, not into forms. It exposes `wptb_booking_before_commit` (inside the transaction) and `wptb_booking_created/confirmed/cancelled/expired` (after commit). Task 2's WooCommerce code never moves a seat itself: every order, payment and refund event becomes a `BookingService` call (§4a). Task 3 adds one seam, `Bookings\PlacementGuard`: after a booking commits locally, `BookingService` hands it to the guard (the supplier module) to secure the seats where the inventory really lives. Everything else in Task 3 reacts to committed booking state (§4b).
 
 There are no runtime Composer dependencies; the plugin has its own PSR-4 autoloader. Composer is used only for test tooling.
 
@@ -154,6 +181,13 @@ There are no runtime Composer dependencies; the plugin has its own PSR-4 autoloa
 - `owner_token`: the shop session that holds a cart line.
 
 New indexes are `order_id` and `(status, expires_at)`, the latter for the sweeper. The link between booking and order lives on **our** row, so lookups never depend on WooCommerce's order storage (posts or HPOS). WooCommerce stores **one hidden, virtual product** ("Tour booking"); each cart or order line is one booking at quantity 1, priced from the booking's snapshot.
+
+**Task 3 (schema 1.3.0)** adds nullable/defaulted columns; existing rows and unlinked tours are unaffected:
+- **Departures (the mirror):** `supplier_departure_id` (UNIQUE; NULL = agency-operated), `supplier_capacity`, `supplier_available`, `supplier_held_by_us`, `supplier_status`, `supplier_version` (monotonic, from the supplier), `supplier_synced_at`.
+- **Bookings (convergence state):** `supplier_state` (none / requested / held / confirmed / released / rejected), `supplier_reference` (`{booking_ref}-{generation}`) and `supplier_generation`, `supplier_hold_id`, `supplier_hold_expires_at`, `supplier_attempts`, `supplier_next_attempt_at` (index: the worker's queue), `supplier_lease_until`, `supplier_error`, `supplier_flag` (supplier_stuck / supplier_hold_cap).
+- **Tour meta** `_wptb_supplier_product` maps a tour to a supplier product. **Options:** `wptb_supplier_sync` (epoch, cursor, last pull; not autoloaded) and `wptb_supplier_breaker`.
+
+`BookingStatus` and its transitions are unchanged: the supplier columns describe what exists at the supplier, the status still describes the booking.
 
 All tables are explicitly **InnoDB**. Schema changes go through a version option plus `dbDelta`, so later tasks can add columns such as `order_id` and `supplier_ref` cleanly.
 
@@ -265,6 +299,118 @@ The card field starts empty (the success number is only a placeholder), so a typ
 
 The webhook endpoint `/?wc-api=wptb_dev_gateway` requires an HMAC signature. Refunds succeed unless the `wptb_dev_gateway_fail_refunds` option is set, which simulates a failing refund API.
 
+## 4b. Supplier synchronisation (Task 3)
+
+**The conceptual change.** Until Task 2 our database owned inventory. For supplier-linked departures **the supplier owns it**, and other agencies sell from the same pool. Two rules follow:
+1. **The local departure is a mirror**, good for browsing and search (Task 1's search stays one local SQL query) but never trusted for a sale.
+2. **A sale is secured by a supplier hold** before the customer can pay, and is confirmed at the supplier after payment.
+
+```
+ browse / search ──► local mirror (departures.capacity)  ◄── snapshots: every supplier response,
+                                                              delta pull every minute, full pull hourly,
+                                                              immediate pull on a signed "changed" ping
+ book ──► local hold (Task 0 transaction) ──► supplier hold ──► checkout ──► place order: extend
+                                                                            └► paid: confirm at supplier
+ everything else (release, cancel, retries, pending extensions) ──► queued for the worker (WP-Cron, 60 s)
+```
+
+### The mirror
+
+`capacity` keeps its Task 0 meaning, "seats this agency can sell", so `reserve_seats`, the CHECK constraint, the booking form and all of Task 1's search SQL work unchanged. A supplier snapshot `{capacity, available, held_by_you, status, version, epoch}` is applied in **one guarded UPDATE**:
+
+```sql
+SET capacity = GREATEST(seats_reserved, held_by_you + available), supplier_* = …
+WHERE supplier_departure_id = ? AND supplier_version <= ?   -- older snapshots change nothing
+```
+
+- `held_by_you + available` come from the same supplier moment, so our own holds are never counted twice. When another agency sells, `available` drops, and our capacity with it.
+- `GREATEST(seats_reserved, …)` keeps the CHECK valid against concurrent local bookings.
+- **Duplicate, late and reordered snapshots are harmless:** they lose the version check.
+- **Epoch:** the supplier's database id. If it changes (the supplier was reset), versions and the cursor are discarded and the next pull is a full one.
+- A departure the supplier closes becomes `cancelled` locally. A departure is imported and linked by `(tour, date, time)`. Unlinked tours are not touched at all.
+
+### One convergence path per booking
+
+The committed local status defines what must exist at the supplier:
+
+| Local status | Must exist at the supplier |
+|---|---|
+| `held`, `pending` | a live hold that outlives the local hold by 15 minutes (the sweeper's delay plus a late payment's grace) |
+| `confirmed` | a confirmed supplier booking |
+| `expired`, `cancelled` | nothing; the reference is released and closed for good |
+
+`SupplierBookings::converge()` closes the gap one step at a time:
+1. It takes a short **lease** on the booking (compare-and-swap) and re-reads it.
+2. It makes the single next call: create, extend, confirm, re-hold under a new generation, release or cancel.
+3. It records the result by compare-and-swap on `supplier_state`.
+4. Only the winner of a swap triggers side effects (e-mails, refunds).
+
+Every call carries a **deterministic idempotency key** (`{reference}:{action}`), so a retry after a lost response cannot create a second hold. It works from state, not events, so a crash between a commit and a call, a lost response or a missed hook is found by the next run.
+
+**Where it runs.**
+- **Inline**, only where a customer is waiting:
+  - taking the hold (booking form, *Pay now*): `PlacementGuard`, after the local commit;
+  - extending it when the order is placed;
+  - confirming it right after payment.
+
+  These calls use a 3 s timeout.
+- **Everything else goes to the worker**: releases, cancellations, pending extensions, retries, anything raised by lazy expiry, the sweeper or reconcile. A click never waits on a batch of supplier calls.
+  - The worker is a WP-Cron event every minute, run by the existing `cron` service. It has a 20-second budget, so hold expiry and Action Scheduler are never starved.
+  - Retries back off: 30 s, 1 m, 2 m, 5 m, 15 m, 30 m, then hourly, with jitter and `Retry-After` honoured.
+- A **circuit breaker**, shared by inline calls and the worker, opens after 3 failures in 60 s for 30 s. While it is open, new bookings fail fast and closed instead of each waiting for a timeout.
+
+**Why the supplier call is not inside the database transaction.** Calling the supplier from `wptb_booking_before_commit` would hold the departure's row lock for the whole HTTP timeout, and it would still be a dual write if COMMIT failed afterwards. Instead the local hold commits first. On any definitive refusal or unknown outcome it is cancelled, and a release of the reference is queued. The reference is closed at the supplier, so a request that is still running cannot create a hold later.
+
+### WooCommerce and booking events
+
+| Moment | What happens |
+|---|---|
+| *Continue to payment* / *Pay now* | Local hold, then supplier hold (inline). **201** → cart. **Sold out / closed** → booking cancelled (`supplier_sold_out`, no "cancelled" e-mail), snapshot applied, "Sorry, those seats were just sold". **No answer / circuit open** → cancelled (`supplier_unavailable`), release queued, "nothing was booked, try again in a minute". A replayed submission re-runs the same idempotent call. |
+| Cart and checkout validation | A line is valid only while the booking is `held`; Task 2's checks are unchanged. |
+| Order placed | Supplier hold extended to the 60-minute payment window + 15 min. If the hold is gone, re-hold; if that is sold out, the line is removed ("were just sold by the tour operator"). **Supplier unreachable → the order is refused** ("your seats are still held … You have not been charged"). No money moves without a live supplier hold. |
+| Paid | Task 2's `mark_paid` confirms the booking locally (seats are already ours), then converge confirms at the supplier inline. The customer sees *Confirming* until then. **One sender** for *Booking confirmed*: the supplier confirmation, fired only by the compare-and-swap winner. |
+| Payment after the hold lapsed | Task 2's late-payment rule re-reserves locally if it can; converge then re-holds at the supplier under generation + 1 (the old reference stays closed) and confirms. If the supplier is sold out: the rejection path below. |
+| Pending (offline gateway, or a Task 0 request with payments off) | The worker keeps the supplier hold alive (2-hour holds, renewed while less than 30 minutes are left), up to the supplier's maximum hold time (72 h). Then the booking is flagged `supplier_hold_cap` with an *Action needed* e-mail. The "request received" e-mails wait for the supplier hold, so a refusal never follows one. |
+| Expired, cancelled (customer, admin, order) | Task 2's code as before; the worker then releases or cancels at the supplier. Customer self-cancellation refunds at once and never waits for the supplier. |
+
+### Failure matrix
+
+Each row has a test: PHPUnit with an in-process supplier, adversarial section K against the real supplier container, or the browser walkthrough (§7).
+
+| Situation | Result |
+|---|---|
+| **Another agency sells the last seat** (pings on) | Ping → pull → capacity drops within seconds; the date shows *Sold out*, leaves date searches and is disabled in the form. |
+| **Another agency sells while our mirror is stale** (ping lost) | Our local hold, then supplier **409** → booking cancelled without a "cancelled" e-mail, snapshot applied, "just sold" shown, nothing held or charged. |
+| **30 of our customers and 5 rival-agency holds race for 8 seats** | The supplier never oversells (`BEGIN IMMEDIATE` + guarded UPDATE). Exactly as many of our bookings are kept as the supplier holds for us; the rest are told "sold out". |
+| **Supplier down** | Browsing and search work. New bookings fail fast and closed with nothing left behind (the circuit breaker opens after 3 failures). Place-order is refused. Releases and retries queue up and drain on recovery; the mirror catches up on the next pull. |
+| **Hold request timed out after the supplier committed it** (`commit_then_drop`) | The retry with the same idempotency key returns the stored hold: one supplier hold, booking kept. If the customer was already told "nothing was booked", the queued release closes the reference, and Reconcile finds any orphan. |
+| **Paid while the supplier cannot confirm** (outage, 5xx, timeouts) | The booking stays confirmed locally, the payment is kept, the customer sees *Confirming*, and no confirmation e-mail is sent yet. Retries with backoff; if the supplier hold lapsed meanwhile, re-hold then confirm. On recovery: confirmed at the supplier and **one** confirmation e-mail. After 2 hours: `supplier_stuck` flag and an *Action needed* e-mail. **Never auto-cancelled or refunded because the supplier is temporarily failing.** |
+| **Paid, then the supplier definitively refuses** (hold lost and seats gone, departure closed) | Booking cancelled (`supplier_rejected`), seats released, **automatic full refund exactly once** (Task 2's refund compare-and-swap), one customer e-mail ("We could not confirm your booking …"), one admin *Action needed* e-mail, an order note saying the refund was automatic. No generic "cancelled" e-mail. A failed refund goes to Task 2's refund-failed path. |
+| **Duplicate, forged, stale or oversized pings** | Forged, stale (±300 s) or oversized → 401. Ten duplicates → coalesced into one pull (`GET_LOCK`). Pings carry no data, so they cannot corrupt anything; an older snapshot replayed afterwards changes nothing. |
+| **10 parallel customer cancellations** | One refund (Task 2), one supplier cancel. |
+| **A supplier hold we no longer need** (orphan) or **a booking whose supplier hold vanished** (missing) | Reconcile (hourly, and `supplier-reconcile --fix`) releases orphans older than 10 minutes, and re-holds missing ones under a new reference, or rejects them as above. |
+| **Supplier reset** (new epoch) | Full resync; bookings converge against the new supplier state through Reconcile. |
+| **Local departures on a supplier tour that the supplier does not know** (data from before the tour was mapped) | Reconcile reports `unlinked_departure`; `--fix` closes them for new sales. Their bookings are kept (closing never cancels bookings) and stay listed as `unlinked_bookings` until a person rebooks or cancels them. |
+
+### Decisions (agreed before implementation)
+
+| # | Decision | Why |
+|---|---|---|
+| Q1 | A definitive supplier refusal after payment → **automatic full refund** | The customer has paid for seats that don't exist; waiting for a person only delays the inevitable. Refund-once machinery already existed (Task 2). |
+| Q2 | **Fail closed** when the supplier is unavailable | Selling without a supplier hold risks overbooking a pool other agencies share. Browsing keeps working from the mirror. |
+| Q3 | **"Confirmed" waits for the supplier** | A confirmation e-mail must not be followed by "sorry, we couldn't confirm". The customer sees *Confirming* meanwhile. |
+| Q4 | **8 of 10 tours linked** | Shows both models side by side; unlinked tours prove Tasks 0–2 behaviour is unchanged. |
+| Q5 | **Poll + notify-then-pull** | Polling is self-healing; the ping makes it fast. Pings carry no payload, so duplicates, losses and reordering cannot corrupt state: the versioned pull is the only writer. |
+
+### Trade-offs
+
+- **Mirror + hold** vs. a live supplier call per page: fast browsing, search unchanged and a site that survives supplier outages, at the cost of a few seconds of staleness that the supplier hold makes safe.
+- **Payload-free pings** vs. payload webhooks: one extra request per change, but no per-agency payloads, ordering or replay problems.
+- **Local commit first, then supplier hold** vs. a call inside the transaction: no row lock held over HTTP, and the failure case (an unknown outcome) is handled by closing the reference rather than by a distributed transaction.
+- **State-based convergence with a worker** vs. event handlers that call the supplier: anything missed is found later, at the cost of up to a minute's delay for background actions such as releases.
+- **Fail closed**: during an outage no new supplier-tour sales, in exchange for zero overbooking risk.
+- **Auto refund on definitive refusal only**: temporary failures never move money; a paid booking can wait in *Confirming* for hours during a long outage (flagged after 2 hours).
+
 ## 5. Timezone rules
 
 - "Now" always comes from an injected `Clock` in the **WordPress site timezone** (`wp_timezone()`). That handles both a named timezone and a manual UTC offset.
@@ -340,6 +486,11 @@ The webhook endpoint `/?wc-api=wptb_dev_gateway` requires an HMAC signature. Ref
   - Cancel and Pay are POST-only with a nonce bound to the action and booking id, then a 303 redirect.
   - Paying re-checks ownership; a cart line is honoured only for the session or user that owns the hold.
   - Customer data from orders is escaped on every screen (checked with injected markup in the admin list and My Account).
+- **Task 3: supplier credentials and the ping.**
+  - The supplier **issues** our agency key and ping secret on its first boot, into a Docker volume mounted read-only into WordPress. `wp-config` reads them into constants (`WPTB_SUPPLIER_KEY`, `WPTB_SUPPLIER_PING_SECRET`). They are never committed, stored in options, printed by scripts or written to logs (the smoke test checks the setup log). The other agencies' keys and the simulator's admin token live in a separate volume that WordPress cannot see.
+  - Outbound calls go only to the base URL from a constant (no user input, so no SSRF), with `redirection=0` and short timeouts; logs record only the HTTP status and the supplier's error code.
+  - The inbound ping (REST route `POST tour-booking/v1/supplier/ping`, header `X-Supplier-Signature: t=…,v1=…`) is verified in its `permission_callback`: HMAC-SHA256 of `"<t>.<body>"` compared with `hash_equals`, a ±300-second window, and a body of at most 2 KB. Anything else gets 401. A valid ping only triggers a pull from the supplier; its content is never trusted.
+  - The supplier's API is reachable only inside the compose network. Its simulator endpoints need the admin token.
 
 
 ## 6a. Front end, themes and the demo site
@@ -355,7 +506,7 @@ The webhook endpoint `/?wc-api=wptb_dev_gateway` requires an HMAC signature. Ref
 
 **Demo site (not the plugin).** `docker/demo/site.php` runs after seeding and can be turned off with `DEMO_SITE=0`. It does the following:
 - Gives the site a fictional brand ("Little Compass Tours").
-- Builds a home page from core blocks: a hero, popular tours (the shortcode), destinations and "How booking works".
+- Builds a home page from core blocks: a hero, popular tours (the shortcode), destinations and "How booking works". The "How booking works" steps follow the booking flow the site runs when the script runs: requests confirmed by our team (no online payment), online payment, or online payment with partner-operator (supplier) tours. Re-run the script (or `./bin/up.sh`) after switching payments or the supplier on or off.
 - Adds a navigation menu (All tours, Destinations, How it works) and a footer.
 - Styles the two hero buttons through the site's Additional CSS (Global Styles), scoped to `.demo-hero__actions`: same size, font and pill shape; solid white primary; dark translucent secondary with a white border; visible hover and keyboard-focus states; stacked full width under 600px. White text on the secondary keeps at least 9:1 contrast even over a pure-white photo.
 - Deletes WordPress' "Hello world!" post and "Sample Page".
@@ -366,12 +517,19 @@ The home page, menu and footer markup was checked in the block editor: every blo
 
 | Suite | Command | What it proves |
 |---|---|---|
-| PHPUnit integration (212 tests, ~3,640 assertions; 179 without WooCommerce) | `./bin/test.sh` | Rollback on injected failures (exception before commit, DB error after INSERT); mail failure doesn't undo a booking; idempotent replay, payload conflict, unique-index race fallback; cancel/confirm compare-and-swap incl. simulated lost race; corrupted-counter refusal; site-timezone rules (Auckland, Los Angeles, manual +5:30 offset, cutoff filter, admin past-date rule); input validation (14 adversarial inputs); CSRF/nonce, honeypot, rate limit, escaping of prefilled values, forged confirmation tokens; admin capability, nonce and GET-is-safe checks, bulk duplicate IDs; meta box inventory rules; schema (InnoDB, unique keys, CHECK); seeding idempotency; reconcile; front end (one-query departure loading for listings, card availability states, escaping, shortcode filtering, seat selector limited by the chosen departure and the per-booking maximum, sold-out dates disabled, money formatting, block templates registered, fixture images: path-traversal rejected, attached once with credit). **Task 1 (70 tests):** search input validation (18 adversarial inputs, swapped ranges, past dates, Auckland timezone); one departure must satisfy the whole date search (sold out inside + open outside, cancelled, boundary days, started this morning vs tonight); a combined-filter matrix where each tour fails exactly one condition; child destinations without duplicates; inclusive numeric price bounds; price sort with stable ties; booking the last seat removes a tour from results and cancelling restores it; archive main query, pagination keeping the search, `noindex`, notices with no reflected input; constant query count for 2 vs 8 cards; lookup table sync on every write path (meta API, `wp_insert_post` `meta_input`, meta box, delete), a failed sync that heals on the next request, rebuild, drift, schema upgrade from 1.0.0; blocks registered from `block.json`, filtered output, hostile attributes clamped, *next N days* relative to today, live availability without re-saving, *View all* link, unique form IDs, block-renderer endpoint permissions and attribute validation. **Task 2 (47 tests; `bin/test.sh` runs three configurations: no WooCommerce 179 tests, WooCommerce with HPOS 212, WooCommerce with posts storage 212):** the held/expired lifecycle with the seat-holding status list derived, not hard-coded; expiry boundaries with a frozen clock; lazy expiry freeing seats for a new customer; schema upgrade 1.1.0 → 1.2.0; what the customer is told for every status and refund state (never "not charged" after a payment). With WooCommerce: cart pricing from the booking snapshot, and refusal of direct add-to-cart, Store API add-item and quantity tampering; checkout validation of expired, foreign and cancelled-departure lines; order linking and relinking, with the superseded order cancelled; every order status and payment path, including duplicate callbacks; a payment landing while the hold sweeper cancels the order (booking kept, order restored); late payment, both when seats are free and when sold out (on hold, one alert, and an admin override respected but a duplicate callback cannot leave the order processing); a payment without seats e-mails the customer once with the refund amount and never sends WooCommerce's "order received" e-mail, even on duplicate callbacks (with a control proving WooCommerce's customer e-mails are live in that test); My Account, the bookings list and the order page say *Refund due*, then *Refunded* after the admin refunds the line; a payment of a superseded order flagged for refund, with one customer e-mail; refunds (full, line, partial amount); the sweeper self-healing paid orders; customer cancellation (policy and cutoff in the site timezone, refund once, refund failure); My Account ownership, the same 404 for another customer's and a missing booking, CSRF and GET safety, escaping; HPOS compatibility declaration, and a scan rejecting post-meta or post-query access to orders; Reconcile order checks; idempotent seeding of customers and orders. |
-| Adversarial (76 checks) | `./bin/adversarial.sh` | Against the real running site, with separate processes and connections: 50 concurrent bookings for 5 seats → exactly 5 booked; 20 concurrent identical submissions → 1 booking, same reference; 10 concurrent cancels → released once; CSRF/GET/honeypot; stored XSS; malformed input; rate limiting; **search** with XSS, arrays, SQL fragments, absurd and oversized parameters (no errors, nothing reflected); a date search before and after 10 concurrent bookings sell a departure out, and after a cancellation; global "no drift" invariant. **Task 2 (section J, 39 checks):** 30 concurrent holds for 5 seats; 20 identical submissions in one shop session (1 booking, 1 cart line); Store API add-item and quantity tampering; 10 parallel signed payment webhooks (confirmed once, one note, one customer e-mail) and a forged one; the hold sweeper in 5 processes racing 5 payment webhooks; late payment after a sell-out (on hold, refund due, one admin e-mail checked in Mailpit), then 5 processes calling `payment_complete()` directly, bypassing the gateway's de-duplication: one customer "could not confirm … full refund" e-mail, no "order has been received" e-mail, and My Account over HTTP shows *Refund due* and never "not charged"; 10 parallel self-cancellations over HTTP (refunded once); My Account access control (another customer, anonymous, forged/missing nonce, GET); stored XSS in the admin list and My Account; Reconcile reports only the expected problem. |
-| Smoke (58 checks) | `./tests/smoke/fresh-start.sh` | Runs in its **own compose project** (`tour-booking-smoke`, own volumes and ports 8180/8125), so the development site and its bookings are untouched; the project is removed afterwards. Fresh volumes → one command → site, plugin and seed OK; re-provisioning is idempotent; setup with the database down fails fast with a clear message; `bin/up.sh` propagates a failing setup's exit code and prints diagnostics; no credentials in output; home page shows tour cards, every tour has a photo, WordPress sample content removed; hero button styles applied; schema 1.2.0, price lookup table backfilled, `reconcile` clean, daily rebuild scheduled; both blocks registered, the home page stores and renders them (including the *next 7 days* block with window dates and *View all*), the block preview endpoint refuses anonymous requests; search by destination + price, by date window (only the tour with a departure inside it), price sort, invalid input with notices, unfiltered archive unchanged and indexable. **Task 2 (18 checks):** WooCommerce 11.4.1 installed and active; store public (not in coming-soon mode); provisioning markers release the cron service; HPOS authoritative with sync off and no incompatible plugins; cart/checkout/account pages; one hidden virtual booking product; only the test gateway available, and none of it loaded without `WPTB_DEV_GATEWAY=1`; cron service running; 7 demo orders linked and consistent; tour page in payment mode; anonymous My Account shows the login form; a demo customer sees their bookings; hold sweeper scheduled; demo orders and the product not duplicated on re-provisioning. |
+| PHPUnit integration (243 tests, ~4,660 assertions; 201 without WooCommerce) | `./bin/test.sh` | Rollback on injected failures (exception before commit, DB error after INSERT); mail failure doesn't undo a booking; idempotent replay, payload conflict, unique-index race fallback; cancel/confirm compare-and-swap incl. simulated lost race; corrupted-counter refusal; site-timezone rules (Auckland, Los Angeles, manual +5:30 offset, cutoff filter, admin past-date rule); input validation (14 adversarial inputs); CSRF/nonce, honeypot, rate limit, escaping of prefilled values, forged confirmation tokens; admin capability, nonce and GET-is-safe checks, bulk duplicate IDs; meta box inventory rules; schema (InnoDB, unique keys, CHECK); seeding idempotency; reconcile; front end (one-query departure loading for listings, card availability states, escaping, shortcode filtering, seat selector limited by the chosen departure and the per-booking maximum, sold-out dates disabled, money formatting, block templates registered, fixture images: path-traversal rejected, attached once with credit). **Task 1 (70 tests):** search input validation (18 adversarial inputs, swapped ranges, past dates, Auckland timezone); one departure must satisfy the whole date search (sold out inside + open outside, cancelled, boundary days, started this morning vs tonight); a combined-filter matrix where each tour fails exactly one condition; child destinations without duplicates; inclusive numeric price bounds; price sort with stable ties; booking the last seat removes a tour from results and cancelling restores it; archive main query, pagination keeping the search, `noindex`, notices with no reflected input; constant query count for 2 vs 8 cards; lookup table sync on every write path (meta API, `wp_insert_post` `meta_input`, meta box, delete), a failed sync that heals on the next request, rebuild, drift, schema upgrade from 1.0.0; blocks registered from `block.json`, filtered output, hostile attributes clamped, *next N days* relative to today, live availability without re-saving, *View all* link, unique form IDs, block-renderer endpoint permissions and attribute validation. **Task 2 (47 tests; `bin/test.sh` runs three configurations: no WooCommerce 179 tests, WooCommerce with HPOS 212, WooCommerce with posts storage 212):** the held/expired lifecycle with the seat-holding status list derived, not hard-coded; expiry boundaries with a frozen clock; lazy expiry freeing seats for a new customer; schema upgrade 1.1.0 → 1.2.0; what the customer is told for every status and refund state (never "not charged" after a payment). With WooCommerce: cart pricing from the booking snapshot, and refusal of direct add-to-cart, Store API add-item and quantity tampering; checkout validation of expired, foreign and cancelled-departure lines; order linking and relinking, with the superseded order cancelled; every order status and payment path, including duplicate callbacks; a payment landing while the hold sweeper cancels the order (booking kept, order restored); late payment, both when seats are free and when sold out (on hold, one alert, and an admin override respected but a duplicate callback cannot leave the order processing); a payment without seats e-mails the customer once with the refund amount and never sends WooCommerce's "order received" e-mail, even on duplicate callbacks (with a control proving WooCommerce's customer e-mails are live in that test); My Account, the bookings list and the order page say *Refund due*, then *Refunded* after the admin refunds the line; a payment of a superseded order flagged for refund, with one customer e-mail; refunds (full, line, partial amount); the sweeper self-healing paid orders; customer cancellation (policy and cutoff in the site timezone, refund once, refund failure); My Account ownership, the same 404 for another customer's and a missing booking, CSRF and GET safety, escaping; HPOS compatibility declaration, and a scan rejecting post-meta or post-query access to orders; Reconcile order checks; idempotent seeding of customers and orders. **Task 3 (31 tests; 201 / 243 / 243 across the three configurations), against the real mock supplier code run in-process (`tests/phpunit/support/InProcessSupplier.php` calls `supplier/api.php` with a temporary SQLite database and injectable faults):** schema 1.3.0; import and linking, capacity = what we can sell; a supplier sell-out hides the departure with no supplier call; older and duplicate snapshots ignored; `GREATEST` never drops capacity below our own seats; a new epoch triggers a full resync; a booking is held at the supplier first, with one request e-mail; a replay sends one supplier hold; stale mirror (another agency sold the seats): refused, cancelled, nothing leaked; unreachable supplier: fails closed, released later by the worker; circuit breaker; temporary failures never cancel; releases only through the worker, never inline; pending holds kept alive up to the cap, then flagged once; admin confirmation waits for the supplier before the e-mail; Reconcile orphans, missing holds and unlinked departures (closed, bookings kept and still listed); the counter reconciler re-derives linked capacity; meta box refuses edits of supplier departures; the tour page's "How booking works" for supplier and agency-operated tours, with and without payments (a supplier tour is never promised confirmation at payment); ping signatures (valid, empty, wrong, stale, oversized); unlinked tours unchanged. With WooCommerce: placing the order extends the supplier hold; placing the order refused while the supplier is down (seats still held); paid → confirmed at the supplier, one e-mail; payment kept through a confirm outage, then confirmed on recovery; a hold that lapsed during the outage is re-held and confirmed; definitive refusal after payment → cancelled, refunded once, the right e-mails; late payment after expiry re-held under a new reference; self-cancel refunds at once and cancels at the supplier later. |
+| Adversarial (116 checks) | `./bin/adversarial.sh` | Against the real running site, with separate processes and connections: 50 concurrent bookings for 5 seats → exactly 5 booked; 20 concurrent identical submissions → 1 booking, same reference; 10 concurrent cancels → released once; CSRF/GET/honeypot; stored XSS; malformed input; rate limiting; **search** with XSS, arrays, SQL fragments, absurd and oversized parameters (no errors, nothing reflected); a date search before and after 10 concurrent bookings sell a departure out, and after a cancellation; global "no drift" invariant. **Task 2 (section J, 39 checks):** 30 concurrent holds for 5 seats; 20 identical submissions in one shop session (1 booking, 1 cart line); Store API add-item and quantity tampering; 10 parallel signed payment webhooks (confirmed once, one note, one customer e-mail) and a forged one; the hold sweeper in 5 processes racing 5 payment webhooks; late payment after a sell-out (on hold, refund due, one admin e-mail checked in Mailpit), then 5 processes calling `payment_complete()` directly, bypassing the gateway's de-duplication: one customer "could not confirm … full refund" e-mail, no "order has been received" e-mail, and My Account over HTTP shows *Refund due* and never "not charged"; 10 parallel self-cancellations over HTTP (refunded once); My Account access control (another customer, anonymous, forged/missing nonce, GET); stored XSS in the admin list and My Account; Reconcile reports only the expected problem. **Task 3 (section K, 40 checks; against the real supplier container, other agencies using its public API with their own keys):** K1 30 of our customers and 5 rival-agency holds race for 8 seats in parallel: the supplier sells exactly 8, and our booked count equals both the supplier's allocation to us and our local seats; K2 a rival sells the last seat with pings off: our attempt is refused ("just sold"), the booking cancelled without e-mail and the mirror corrected; K3 supplier down: 5 bookings fail closed, the circuit opens, pages still serve, recovery works; K4 `commit_then_drop`: booked with one replayed hold; slow timeouts: fail closed, then released by the worker; K5 paid while confirm is down: confirmed locally, payment kept, *Confirming* page, no e-mail; on recovery one confirmation e-mail; K6 hold stolen after payment: `supplier_rejected`, one refund, one customer and one admin e-mail, no generic cancel e-mail; K7 forged and stale pings → 401, 10 duplicate pings → 204 and one pull, an older snapshot ignored; K8 10 parallel self-cancels: one refund, one supplier cancel; K9 an injected orphan and a missing hold: reported, fixed, re-held under a new reference; K10 invariants across all departures (supplier never oversold; our allocations = our seat-holding bookings). |
+| Smoke (75 checks) | `./tests/smoke/fresh-start.sh` | Runs in its **own compose project** (`tour-booking-smoke`, own volumes and ports 8180/8125), so the development site and its bookings are untouched; the project is removed afterwards. Fresh volumes → one command → site, plugin and seed OK; re-provisioning is idempotent; setup with the database down fails fast with a clear message; `bin/up.sh` propagates a failing setup's exit code and prints diagnostics; no credentials in output; home page shows tour cards, every tour has a photo, WordPress sample content removed; hero button styles applied; schema 1.3.0, price lookup table backfilled, `reconcile` clean, daily rebuild scheduled; both blocks registered, the home page stores and renders them (including the *next 7 days* block with window dates and *View all*), the block preview endpoint refuses anonymous requests; search by destination + price, by date window (only the tour with a departure inside it), price sort, invalid input with notices, unfiltered archive unchanged and indexable. **Task 2 (18 checks):** WooCommerce 11.4.1 installed and active; store public (not in coming-soon mode); provisioning markers release the cron service; HPOS authoritative with sync off and no incompatible plugins; cart/checkout/account pages; one hidden virtual booking product; only the test gateway available, and none of it loaded without `WPTB_DEV_GATEWAY=1`; cron service running; 7 demo orders linked and consistent; tour page in payment mode; anonymous My Account shows the login form; a demo customer sees their bookings; hold sweeper scheduled; demo orders and the product not duplicated on re-provisioning. **Task 3 (11 checks):** supplier service healthy; our agency key never appears in the output; supplier synchronisation on; 8 tours mapped and 17 departures imported; other agencies' sales reflected (Golden Circle's first departure: 1 of 16 seats sellable); the 8 demo bookings on supplier tours held or confirmed at the supplier; `supplier-reconcile` consistent; worker and hourly reconcile scheduled; an unsigned ping → 401; `SUPPLIER=0` switches the supplier off. **Booking instructions (6 checks, over HTTP):** the home page's "How booking works" and the tour pages match the booking flow, both with payments (pay online; agency-operated tours confirmed at payment; supplier tours confirmed by the operator after payment, refunded if not) and with payments switched off (requests confirmed by our team), then the payment flow is restored. |
 | Benchmark | `./bin/benchmark.sh` | Search query time and EXPLAIN plans at 1k/10k/50k tours, `meta_query` vs. lookup table vs. the shipped query, with an identical-results check (§5a, [`tests/perf/RESULTS.md`](tests/perf/RESULTS.md)). |
 
 The WordPress test framework wraps every test in its own transaction, so under tests `Transaction` switches to SAVEPOINTs (filter `wptb_transaction_use_savepoints`). A nested `START TRANSACTION` would otherwise implicitly commit the test's transaction. Genuine cross-connection races are covered by the adversarial suite.
+
+**Task 3 browser walkthrough** (Chrome, isolated smoke stack, `./bin/supplier.sh` driving the supplier):
+- **A. Another agency sells the last seat.** With pings on, the tour page showed the date as sold out within seconds of `supplier.sh sell-out`. With pings off (stale mirror), booking the "available" date gave "Sorry, those seats were just sold"; nothing was held and the page then showed the corrected availability.
+- **B. Supplier unavailable.** With supplier faults switched on (`supplier.sh faults …`): "We could not confirm availability with the tour operator just now, so nothing was booked"; browsing and search kept working; the worker retried the queued release with backoff and released it after `faults clear`.
+- **C. Confirmation fails after payment.** Paid with the delayed test card, then `supplier.sh steal` before the webhook: the order was refunded once automatically ($138, order note "refund issued automatically"); Mailpit had one customer e-mail "We could not confirm your booking …" and one admin "Action needed: supplier refused booking …", and no "Booking confirmed"; My Account said "The tour operator could not confirm these seats … A refund was issued".
+- **Found and fixed during the walkthrough:** a supplier refusal while *creating* a hold left the booking's `supplier_state` at `requested` (a stale compare-and-swap expectation). Fixed, with a PHPUnit regression assertion.
+- All three reconcilers were clean afterwards.
 
 ## 8. Assumptions
 
@@ -391,6 +549,14 @@ The WordPress test framework wraps every test in its own transaction, so under t
 - Visitors who search are looking for something they can book, so any date filter implies "has seats". Without dates, sold-out tours stay listed (with a *Sold out* badge), as in Task 0.
 - Search pages are for visitors, not search engines, hence `noindex, follow`. Unfiltered archives stay indexable.
 
+**Task 3** (decisions Q1–Q5 in §4b)
+- **The supplier is authoritative** for linked departures: capacity, status and dates come from it. Our departure editor shows them read-only.
+- **The supplier API is a mock** designed for this task, with features a good real supplier API would have: per-agency keys, idempotency keys with stored responses, holds with a TTL and a maximum life (72 h), a versioned change feed, an epoch, agency-scoped availability (`held_by_you`) and signed "changed" pings. A real supplier lacking some of these would need adapters, for example polling only, or a reservation lookup instead of idempotency keys.
+- **Holds at the supplier mirror our holds** and last 15 minutes longer than the local hold, so our sweeper always acts first.
+- **Prices stay ours.** The supplier provides inventory only; the tour's price, currency and the payment flow are unchanged.
+- A departure is linked by **(tour, date, time)** in the site timezone; the supplier runs in the same timezone in this setup.
+- **One supplier.** A tour maps to at most one supplier product (`_wptb_supplier_product`).
+
 **Task 2** (decisions agreed before implementation)
 - **An account is required** for tour orders. Guest checkout stays possible for other products; Task 0 guest bookings (payments off) are unchanged and still viewable through their signed link.
 - **Self-cancellation with an automatic full refund** until 48 hours before departure (`wptb_customer_cancel_cutoff_hours`); after that, "contact us". Unpaid holds can always be cancelled.
@@ -402,6 +568,18 @@ The WordPress test framework wraps every test in its own transaction, so under t
 - An offline gateway that leaves an order **on-hold** moves the booking to `pending`. That is "awaiting payment confirmation", and it waits for an admin as in Task 0 instead of expiring.
 
 ## 9. Exclusions and known limitations
+
+**Task 3**
+- **WooCommerce's own "order received" e-mail goes out at payment, before a supplier refusal** that happens in the same request (seen in browser scenario C). The customer then gets the plugin's accurate "We could not confirm your booking … full refund" e-mail and WooCommerce's "Refunded order" e-mail. Suppressing WooCommerce's e-mail would mean delaying it until the supplier confirms; left as is.
+- **The mirror can be stale** for a few seconds when pings work, and up to about a minute when they don't. That never oversells (the supplier hold decides), but a customer can be told "just sold" for a date that looked available.
+- **A paid booking can wait in *Confirming*** for as long as the supplier is down. It is flagged for a person after 2 hours; it is never auto-cancelled for a temporary failure (by design, Q2/Q3).
+- **Late payment race.** As in Task 2, seats are guaranteed only while the hold is live. A payment that lands just after a lapsed supplier hold was released is re-held under a new reference if seats remain; otherwise it is refunded automatically (Q1).
+- **Pending bookings** (offline gateway, or Task 0 requests with payments off) keep their supplier hold for at most the supplier's maximum hold time (72 h). After that, an admin must confirm or cancel (flag + e-mail); if the hold lapses, seats are re-held only while available.
+- **Upgrading an existing site:** departures created before a tour was mapped are not known to the supplier. `supplier-reconcile --fix` closes them for new sales and keeps their bookings, listed as `unlinked_bookings` for a person to rebook on a supplier date or cancel; nothing does this automatically. On the development site this affects 5 demo bookings from Tasks 0–2 (rehearsed on a copy of its database). A fresh install has none: supplier tours get their departures from the supplier.
+- **The worker runs once a minute.** Releases and cancellations at the supplier can lag by a minute (more with backoff during an outage). Those seats are ours at the supplier until then, so this is safe, but other agencies see them a little later.
+- **Reconcile reads every active reservation** in one response; a very large agency would page it.
+- **The mock supplier is a test double.** It uses `php -S` and SQLite, it is not hardened for production, and it is reachable only inside the compose network.
+- **Not done:** an admin screen for supplier status (CLI and the tour editor only); per-departure prices from the supplier; multiple suppliers.
 
 **Task 2**
 - **No rescheduling, no change of traveller count, no partial (per-seat) cancellation.** A partial refund smaller than a booking's line is recorded on the order only; seats change only when a whole line is refunded.
@@ -450,18 +628,18 @@ The WordPress test framework wraps every test in its own transaction, so under t
 
 | Service | Purpose | Notes |
 |---|---|---|
-| Docker Hub images: `wordpress:7.2-php8.3-apache`, `wordpress:cli-3.0.1-php8.3`, `mariadb:11.4.14`, `axllent/mailpit:v1.28`, `composer:2` | Local runtime, provisioning, test runner, mail capture | Pinned tags. |
+| Docker Hub images: `wordpress:7.2-php8.3-apache`, `wordpress:cli-3.0.1-php8.3`, `mariadb:11.4.14`, `axllent/mailpit:v1.28`, `composer:2`, `php:8.3-cli` (Task 3 mock supplier) | Local runtime, provisioning, test runner, mail capture, mock supplier | Pinned tags. |
 | Packagist (`phpunit/phpunit` 9.6, `yoast/phpunit-polyfills` 4, `wp-phpunit/wp-phpunit` 7.2.0) | Test tooling only | Installed into a Docker volume, not committed. |
 | Wikimedia Commons | Demo tour photos (CC BY / CC BY-SA), downloaded once and committed | Credits in `fixtures/images/CREDITS.md`; nothing is fetched at runtime. |
 | Mailpit (local container) | Captures every e-mail WordPress sends | Nothing leaves the machine. |
 
 | WordPress.org plugin directory: **WooCommerce 11.4.1** | Shop, cart, checkout, orders, refunds, My Account (Task 2) | Downloaded by `docker/setup.sh` on first start, version pinned (`--force` if a different version is installed). Usage tracking, marketplace suggestions and onboarding are switched off. |
 
-No third-party APIs, credentials or API keys are used. Task 1 adds no dependencies: the blocks use the WordPress scripts that ship with core. Task 2 adds WooCommerce (above). The payment gateway is a **local simulation** (§4a), so no payment provider is contacted and no account or key is needed.
+No third-party APIs, credentials or API keys are used. Task 1 adds no dependencies: the blocks use the WordPress scripts that ship with core. Task 2 adds WooCommerce (above). The payment gateway is a **local simulation** (§4a), so no payment provider is contacted and no account or key is needed. Task 3's tour supplier is a **local mock** (`supplier/`, §4b) running in its own container; its credentials are generated on first start and never leave the Docker volumes.
 
 ## 11. AI usage
 
-Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing agent, with the human author reviewing every step and intervening. The complete session exports, from the first prompt to the final README update, are [`transcripts/task-0-final.txt`](transcripts/task-0-final.txt), [`transcripts/task-1-final.txt`](transcripts/task-1-final.txt) and [`transcripts/task-2-final.txt`](transcripts/task-2-final.txt) (see [`transcripts/README.md`](transcripts/README.md)).
+Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing agent, with the human author reviewing every step and intervening. The complete session exports, from the first prompt to the final README update, are [`transcripts/task-0-final.txt`](transcripts/task-0-final.txt), [`transcripts/task-1-final.txt`](transcripts/task-1-final.txt), [`transcripts/task-2-final.txt`](transcripts/task-2-final.txt) and [`transcripts/task-3-final.txt`](transcripts/task-3-final.txt) (see [`transcripts/README.md`](transcripts/README.md)).
 
 ### Task 0
 
@@ -610,6 +788,42 @@ Built with **Claude Code** (model Claude Opus 5.5) acting as the implementing ag
 - **Refunds are attempted once, never retried automatically**: no risk of a double refund, at the cost of a human handling the (alerted) failures.
 - **A simulated gateway** vs. a provider sandbox: no accounts, keys or network, and failure modes (decline, late webhook, failing refund) on demand. Real-gateway specifics stay untested.
 
+### Task 3
+
+**Process.** First a planning phase with no code changes. The AI reviewed how Tasks 0–2 hold inventory, compared sync strategies (live calls, payload webhooks, allotments, polling, poll + ping), and proposed the mirror + supplier-hold architecture with a failure matrix and a test plan. An **independent review of the plan against the code** (a separate AI agent) found 11 issues, all folded in before approval. Among them: the capacity formula mixed numbers from different moments; pending holds could outlive the supplier's TTL; the TTL margin was smaller than the sweeper's delay; a release could race a late payment; lazy expiry would have called the supplier inline; the confirmation e-mail could be sent twice; the meta box and the counter reconciler would overwrite supplier capacity; the seeding order was wrong; Docker secrets; and a supplier reset (version restart). The human answered five questions (Q1–Q5, §4b) and approved the plan.
+
+Implementation followed, then PHPUnit (three configurations, with the real supplier code in-process), adversarial section K against the supplier container, the fresh-start smoke test, a browser walkthrough of the three scenarios, and an upgrade rehearsal on a copy of the development database. All destructive work ran in the isolated `tour-booking-smoke` project. The session ran out of context several times and was resumed from summaries.
+
+**Human decisions**
+
+| Human decision / correction | Effect |
+|---|---|
+| Q1–Q5: automatic refund on definitive refusal, fail closed, "confirmed" waits for the supplier, 8 of 10 tours linked, poll + notify-then-pull | §4b; each became failure-matrix rows and tests. |
+| Treat the supplier as authoritative; prioritise overbooking prevention, payment consistency and recovery from partial failures; call out concurrency across agencies, ambiguous timeouts, expired holds, duplicate and out-of-order events; temporary failures must never cause cancellations or refunds | Mirror + hold, one state-based convergence path, deterministic idempotency keys, versioned snapshots, and the transient/definitive split in which only a definitive refusal moves money. |
+| The mock supplier is part of the Docker setup, with reproducible scenarios | `supplier` service with seeded rival-agency sales, `bin/supplier.sh` (sell, sell-out, steal, faults, pings, reset), RUN.md walkthroughs. |
+| Isolated tests; preserve the development data; no commit before review | Everything destructive ran in `tour-booking-smoke`. The dev site was only read, plus its database copied into the smoke stack for the upgrade rehearsal. Three empty supplier volumes created by an accidental read-only command against the dev project were verified unused and removed. Nothing was committed. |
+| **After an interrupted setup, check the state before retrying** (the human rejected a blind re-run of `bin/up.sh`) | The AI inspected the smoke stack first and found the WooCommerce download had already been retried and had succeeded; it waited for that setup instead of starting a second one. |
+
+**Issues found during development and testing** (all fixed)
+- **A supplier refusal while creating a hold left `supplier_state = requested`** (found in the browser walkthrough). `create()` wrote `requested` by compare-and-swap, then later swaps still expected the state the step started from, so they failed silently. It now re-reads the booking after its own write. A PHPUnit assertion was added, and the affected smoke row was repaired by `supplier-reconcile --fix`.
+- **Upgrading an existing site left old departures sellable** (found by rehearsing the upgrade on a copy of the dev database). Departures created before a tour was mapped were not known to the supplier, so they could still be sold outside its inventory. Reconcile now reports them, `--fix` closes them, and their bookings stay listed until a person handles them (PHPUnit test added).
+- **A PHPUnit helper crashed in `tear_down` (`GLOB_BRACE` does not exist on musl), and the leftover test transaction was committed** into the test database by the next test's `START TRANSACTION`. The fix: a portable glob loop and `try/finally` around the supplier tear-down. The leaked rows were deleted from the smoke test database only.
+- **Adversarial harness bugs, not product bugs:** K1 let rivals take every seat (now 5 rivals for 8 seats); K2 raced an in-flight ping (now waits and pulls); K3 read a cached option in a long-running process; K9 depended on K1's data.
+- `bin/supplier.sh` and a smoke check broke under Git Bash path conversion (`/app/cli.php` became `C:/Program Files/Git/app/cli.php`); fixed with `MSYS_NO_PATHCONV=1`.
+- A Task 2 lifecycle test pinned schema `1.2.0`; it now checks `>= 1.2.0`.
+- During checkout in the browser, Chrome offered to autofill a saved e-mail and password. The AI did not use them; it registered a generated test customer on the smoke site instead (temporarily enabling generated passwords there, then restoring the option).
+- A first WooCommerce download failed on a transient network error during setup of the smoke stack (see the human correction above).
+
+**Found by the human's independent review** (fixed, with regression tests and a browser check)
+- **Contradictory booking instructions.** The home page's "How booking works" still described the Task 0 request flow ("Nothing to pay now … our team confirms your booking by e-mail, usually within a day"). It was static demo copy that no one updated when Task 2 switched to online payment. The tour page told every customer their seats were "confirmed the moment your payment goes through", which is wrong for supplier tours: their confirmation waits for the tour operator (Q3).
+  - The tour page now picks its text from the payment mode and whether the tour is sold from the supplier, using a new `wptb_tour_supplier_managed` filter answered by the supplier module. Supplier tours say the operator confirms right after payment, usually within a minute, with an automatic refund if it cannot.
+  - The demo home page picks one of three versions when `site.php` runs: requests, online payment, or online payment with partner operators.
+  - The texts for agency-operated tours and for the request flow are unchanged.
+  - A review of the other customer-facing texts (e-mails, My Account, checkout notices, error messages, the order page) found them already accurate. The only other change was the test card description at checkout: "…0341 is confirmed later" now reads "is paid about a minute later", so it no longer sounds like a booking confirmation.
+  - Coverage: PHPUnit for each tour-page mode (shown to fail against the previous template), and smoke checks over HTTP of the home page and both kinds of tour page, with payments on and off.
+
+**Trade-offs made with AI assistance:** see §4b, *Trade-offs*. The main ones: a mirror plus holds instead of live calls; payload-free pings; committing locally before calling the supplier, instead of calling it inside the transaction; state-based convergence with a worker; and failing closed.
+
 ## 12. Time spent
 
 ### Task 0
@@ -627,6 +841,24 @@ About **4–5 hours** in total for Task 0, in one AI-assisted working session on
 
 This is more than the plan's ~3.5-hour estimate. The time went into the stricter integrity and readiness requirements agreed before coding, and into the front-end polish round requested after the first review.
 
+### Task 3
+
+About **6–7 hours** of working time for Task 3 (as reported by the author), on 19 December 2026, in one AI-assisted session (interrupted several times). The split below is a rough share of that time.
+
+| Activity | Approx. share |
+|---|---|
+| Architecture planning: review of how Tasks 0–2 hold inventory, sync strategy comparison, mirror + supplier-hold design, independent design review (11 issues folded in), failure matrix and test plan; human decisions Q1–Q5 | ~10% |
+| Supplier integration: the mock supplier (API, SQLite inventory, idempotency, holds, change feed, signed pings, fault injection, seeded rival agencies, credentials), its Docker service and provisioning, `bin/supplier.sh` | ~20% |
+| Implementation: mirror and sync, convergence and worker, circuit breaker, ping endpoint, WooCommerce, e-mail and customer-status changes, refund on refusal, reconcile, schema 1.3.0, read-only admin view | ~25% |
+| Debugging: the stale compare-and-swap in hold creation, the upgrade gap (unlinked departures), the test-harness transaction leak, adversarial harness races, path conversion on Windows, and the booking-instruction inconsistencies found in review | ~10% |
+| Testing: PHPUnit with the in-process supplier (three configurations), adversarial section K against the supplier container, smoke checks in the isolated project, browser walkthrough of the three scenarios, upgrade rehearsal on a copy of the development data | ~25% |
+| Documentation | ~10% |
+| **Total** | **≈ 6–7 hours** |
+
+This is more than the plan's estimate of 5–6 hours, which was itself above the ~3-hour guide. The extra time went into three things:
+- **Partial failures that only show up against a real, separate supplier:** ambiguous timeouts, lapsed holds after payment, duplicate and out-of-order updates, and cross-agency races. These needed the supplier as its own container, with fault injection and the adversarial section K.
+- **Rehearsing the upgrade of existing data** in the isolated stack. It found that old departures stayed sellable outside the supplier's inventory, which led to the new reconcile check.
+- **Fixes found by the browser walkthrough and the final review**, each with regression tests and a re-run of every suite.
 ### Task 2
 
 About **4–5 hours** of working time for Task 2 (as reported by the author), on 19 December 2026, in one AI-assisted session (the session was interrupted twice). The split below is a rough share of that time.

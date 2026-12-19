@@ -77,7 +77,7 @@ for path in / /tours/ /tours/lisbon-old-town-walk/ /wp-login.php; do
 	[[ "$code" == "200" ]] && pass "GET ${path} -> 200" || fail "GET ${path} -> ${code}"
 done
 wpcli plugin is-active tour-booking && pass "plugin active" || fail "plugin not active"
-[[ "$(wpcli option get wptb_db_version)" == "1.2.0" ]] && pass "schema version 1.2.0" || fail "schema version: $(wpcli option get wptb_db_version)"
+[[ "$(wpcli option get wptb_db_version)" == "1.3.0" ]] && pass "schema version 1.3.0" || fail "schema version: $(wpcli option get wptb_db_version)"
 tours=$(wpcli post list --post_type=wptb_tour --format=count)
 bookings=$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings" --skip-column-names)
 [[ "$tours" == "10" ]] && pass "10 tours seeded" || fail "tours seeded: ${tours}"
@@ -143,6 +143,47 @@ for _ in 1 2 3 4 5 6; do
 	sleep 10
 done
 [[ $sweeper -eq 1 ]] && pass "hold sweeper scheduled (Action Scheduler, run by the cron sidecar)" || fail "hold sweeper not scheduled"
+
+
+echo "5c. supplier synchronisation (Task 3)"
+[[ "$(docker compose ps supplier --format '{{.Health}}')" == "healthy" ]] && pass "mock supplier running and healthy" || fail "supplier not healthy"
+agency_key=$(MSYS_NO_PATHCONV=1 docker compose exec -T supplier cat /secrets/agency/agency.key 2>/dev/null | tr -d '\r\n')
+[[ -n "$agency_key" ]] && ! grep -qF "$agency_key" "$log" && pass "supplier issued our agency key; it is never printed" || fail "agency key missing or printed"
+unset agency_key
+[[ "$(wpcli eval 'echo TourBooking\Plugin::instance()->supplier() ? "on" : "off";')" == "on" ]] && pass "supplier configured in WordPress (constants from the shared secret volume)" || fail "supplier not configured"
+[[ "$(wpcli db query "SELECT COUNT(DISTINCT post_id) FROM wp_postmeta WHERE meta_key = '_wptb_supplier_product'" --skip-column-names)" == "8" ]] && pass "8 of 10 tours mapped to supplier products" || fail "supplier product mapping wrong"
+[[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_departures WHERE supplier_departure_id IS NOT NULL" --skip-column-names)" == "17" ]] && pass "17 supplier departures imported and linked" || fail "linked departures: $(wpcli db query "SELECT COUNT(*) FROM wp_wptb_departures WHERE supplier_departure_id IS NOT NULL" --skip-column-names)"
+[[ "$(wpcli db query "SELECT CONCAT(capacity, '/', supplier_capacity) FROM wp_wptb_departures WHERE supplier_departure_id LIKE 'ATL-ICE-GOLDEN-%' ORDER BY start_date LIMIT 1" --skip-column-names)" == "1/16" ]] && pass "other agencies' sales reflected (Golden Circle: 1 of 16 seats left for us)" || fail "rival consumption not reflected"
+[[ "$(wpcli db query "SELECT COUNT(*) FROM wp_wptb_bookings WHERE supplier_state IN ('held','confirmed')" --skip-column-names)" == "8" ]] && pass "seeded linked bookings hold or confirmed their seats at the supplier (8)" || fail "seeded bookings not converged"
+grep -q 'consistent' <<<"$(wpcli tour-booking supplier-reconcile)" && pass "supplier-reconcile: bookings and supplier reservations consistent" || fail "supplier-reconcile reported problems"
+[[ -n "$(wpcli cron event list --hook=wptb_supplier_tick --field=hook)" && -n "$(wpcli cron event list --hook=wptb_supplier_reconcile --field=hook)" ]] && pass "supplier worker (every minute) and hourly reconcile scheduled" || fail "supplier cron events missing"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:${port}/?rest_route=/tour-booking/v1/supplier/ping")
+[[ "$code" == "401" ]] && pass "unsigned supplier ping refused (401)" || fail "unsigned ping answered ${code}"
+[[ "$(MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -e WPTB_SUPPLIER=0 --entrypoint wp setup --path=/var/www/html eval 'echo TourBooking\Plugin::instance()->supplier() ? "on" : "off";' 2>/dev/null)" == "off" ]] && pass "SUPPLIER=0: the plugin runs without the supplier (Task 2 behaviour)" || fail "supplier still active with SUPPLIER=0"
+
+echo "5d. booking instructions match the booking flow (home page and tour pages)"
+home=$(curl -s "http://localhost:${port}/")
+sup_page=$(curl -s "http://localhost:${port}/tours/iceland-golden-circle/")
+loc_page=$(curl -s "http://localhost:${port}/tours/lisbon-old-town-walk/")
+grep -q 'Book and pay online' <<<"$home" && grep -q 'Tours run by our partner operators are confirmed with them right after payment' <<<"$home" && ! grep -qE 'Nothing to pay now|usually within a day' <<<"$home" \
+	&& pass "home page: pay online; partner-operator tours confirmed after payment" || fail "home page booking steps do not match the payment + supplier flow"
+grep -q 'once your payment goes through, we confirm your seats with them' <<<"$sup_page" && ! grep -q 'confirmed the moment your payment goes through' <<<"$sup_page" \
+	&& pass "supplier tour page: confirmed by the tour operator after payment, refunded if not" || fail "supplier tour page promises confirmation at payment"
+grep -q 'confirmed the moment your payment goes through' <<<"$loc_page" && ! grep -q 'partner tour operator' <<<"$loc_page" \
+	&& pass "agency-operated tour page: confirmed the moment payment goes through" || fail "agency-operated tour page text wrong"
+# Without online payment (Task 0 request flow): re-dress the demo site, check, then restore.
+wpcli option update wptb_payments 0 >/dev/null && wpcli eval-file /demo/site.php >/dev/null
+home=$(curl -s "http://localhost:${port}/")
+sup_page=$(curl -s "http://localhost:${port}/tours/iceland-golden-circle/")
+loc_page=$(curl -s "http://localhost:${port}/tours/lisbon-old-town-walk/")
+grep -q 'Request your seats' <<<"$home" && grep -q 'confirms your booking by e-mail, usually within a day' <<<"$home" && ! grep -q 'Book and pay online' <<<"$home" \
+	&& pass "payments off: home page describes requests confirmed by our team" || fail "payments off: home page still describes online payment"
+grep -q 'held with our partner tour operator as soon as you send the request' <<<"$sup_page" && grep -q 'No payment is taken online' <<<"$sup_page" \
+	&& grep -q 'Your seats are held as soon as you send the request' <<<"$loc_page" && ! grep -q 'pay securely online' <<<"$loc_page" \
+	&& pass "payments off: tour pages describe requests (supplier and agency-operated)" || fail "payments off: tour page texts wrong"
+wpcli option update wptb_payments 1 >/dev/null && wpcli eval-file /demo/site.php >/dev/null
+grep -q 'Book and pay online' <<<"$(curl -s "http://localhost:${port}/")" && pass "payment flow and its home page restored" || fail "could not restore the payment home page"
+unset home sup_page loc_page
 
 echo "6. provisioning is idempotent"
 bash bin/up.sh >"$log" 2>&1; rc=$?

@@ -128,11 +128,33 @@ foreach ( $countries as $country ) {
 ';
 }
 
-$steps = array(
-	array( '1. Pick a date', 'Every tour lists its upcoming departures with live seat availability, so you know straight away what is open.' ),
-	array( '2. Request your seats', 'Choose how many travellers and send your request. Your seats are held immediately. Nothing to pay now.' ),
-	array( '3. Get confirmed', 'Our team checks every request and confirms your booking by e-mail, usually within a day.' ),
-);
+// "How booking works" follows the booking flow this site runs (re-run this script after
+// switching payments or the supplier on or off):
+//  - no online payment (Task 0): requests, confirmed by our team;
+//  - payment (Task 2): agency-operated tours are confirmed by the payment itself;
+//  - supplier (Task 3): tours sold from a partner operator's inventory are confirmed by
+//    that operator right after payment, or refunded automatically.
+$tour_plugin = class_exists( '\TourBooking\Plugin' ) ? \TourBooking\Plugin::instance() : null;
+$pays_online = class_exists( '\TourBooking\Commerce\Integration' ) && \TourBooking\Commerce\Integration::payments_enabled();
+$partner     = $tour_plugin && $tour_plugin->supplier() && $tour_plugin->supplier()->sync()->product_tours();
+$pick_step   = array( '1. Pick a date', 'Every tour lists its upcoming departures with live seat availability, so you know straight away what is open.' );
+if ( ! $pays_online ) {
+	$steps = array(
+		$pick_step,
+		array( '2. Request your seats', 'Choose how many travellers and send your request. Your seats are held immediately. Nothing to pay now.' ),
+		array( '3. Get confirmed', 'Our team checks every request and confirms your booking by e-mail, usually within a day.' ),
+	);
+} else {
+	$hold_minutes = $tour_plugin ? $tour_plugin->bookings()->hold_minutes() : 15;
+	$steps        = array(
+		$pick_step,
+		array( '2. Book and pay online', sprintf( 'Choose how many travellers and pay securely at checkout. Your seats are held for %d minutes while you pay, and the price is locked in.', $hold_minutes ) ),
+		$partner
+			? array( '3. Get confirmed', 'Tours we run ourselves are confirmed the moment your payment goes through. Tours run by our partner operators are confirmed with them right after payment, usually within a minute, or refunded in full automatically if they cannot confirm. Either way, your confirmation arrives by e-mail.' )
+			: array( '3. Get confirmed', 'Your booking is confirmed the moment your payment goes through, and your confirmation arrives by e-mail. Manage or cancel it from your account.' ),
+	);
+}
+$log( sprintf( 'how booking works: %s', ! $pays_online ? 'requests' : ( $partner ? 'online payment + partner operators' : 'online payment' ) ) );
 $step_columns = '';
 foreach ( $steps as list( $title, $text ) ) {
 	$step_columns .= '<!-- wp:column -->

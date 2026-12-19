@@ -37,12 +37,19 @@ final class BookingService {
 	public const DEFAULT_HOLD_MINUTES          = 15;
 	public const DEFAULT_CHECKOUT_HOLD_MINUTES = 60;
 
+	/** Task 3: secures a newly placed booking with an external inventory owner (the supplier). */
+	private ?PlacementGuard $guard = null;
+
 	public function __construct(
 		private BookingRepository $bookings,
 		private DepartureRepository $departures,
 		private DepartureRules $rules,
 		private Transaction $transaction,
 	) {}
+
+	public function set_placement_guard( ?PlacementGuard $guard ): void {
+		$this->guard = $guard;
+	}
 
 	public function rules(): DepartureRules {
 		return $this->rules;
@@ -78,13 +85,17 @@ final class BookingService {
 	 */
 	private function place( BookingRequest $request, BookingStatus $status, ?string $expires_at ): BookingResult {
 		try {
-			return $this->place_once( $request, $status, $expires_at );
+			$result = $this->place_once( $request, $status, $expires_at );
 		} catch ( BookingException $e ) {
 			if ( BookingException::SOLD_OUT !== $e->error_code() || 0 === $this->expire_due( 50, $request->departure_id ) ) {
 				throw $e;
 			}
-			return $this->place_once( $request, $status, $expires_at );
+			$result = $this->place_once( $request, $status, $expires_at );
 		}
+		// Task 3: for a supplier-linked departure the local seats are only a mirror; the
+		// booking stands only once the supplier holds the seats too (the guard throws and
+		// cancels the local booking otherwise). Runs after the local commit, never inside it.
+		return $this->guard ? $this->guard->secure( $result ) : $result;
 	}
 
 	private function place_once( BookingRequest $request, BookingStatus $status, ?string $expires_at ): BookingResult {
@@ -315,6 +326,9 @@ final class BookingService {
 			)
 		);
 		$fresh = $this->bookings->find( $booking_id ) ?? throw BookingException::not_found();
+		if ( $changed ) {
+			$this->after_commit( 'wptb_booking_awaiting_payment', $fresh );
+		}
 		return new TransitionResult( $fresh, $changed );
 	}
 

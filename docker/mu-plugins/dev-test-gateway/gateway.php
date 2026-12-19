@@ -231,7 +231,7 @@ add_action(
 			public function get_payment_method_data() {
 				return array(
 					'title'       => $this->settings['title'] ?? 'Test card (development only)',
-					'description' => 'No real money moves. 4242 4242 4242 4242 succeeds, 4000 0000 0000 0002 is declined, 4000 0000 0000 0341 is confirmed later by a simulated webhook.',
+					'description' => 'No real money moves. 4242 4242 4242 4242 succeeds, 4000 0000 0000 0002 is declined, 4000 0000 0000 0341 is paid about a minute later by a simulated webhook.',
 					'supports'    => array( 'products', 'refunds' ),
 				);
 			}

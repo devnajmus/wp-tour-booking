@@ -17,7 +17,7 @@ diagnose() {
 	echo >&2
 	echo "[up] ---- diagnostics ----" >&2
 	docker compose ps -a >&2 || true
-	for svc in db wordpress setup; do
+	for svc in db supplier wordpress setup; do
 		echo "[up] ---- last log lines: ${svc} ----" >&2
 		docker compose logs --no-color --tail=40 "$svc" >&2 2>&1 || true
 	done

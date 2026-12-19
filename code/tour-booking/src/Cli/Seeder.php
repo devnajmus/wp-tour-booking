@@ -6,6 +6,10 @@
  *    so demo data never goes stale;
  *  - bookings by their fixed idempotency key, created THROUGH BookingService so seat
  *    counters are consistent by construction.
+ *  - Task 3: with a supplier configured, tours listed in the fixture's supplier.products
+ *    are mapped to their supplier product and their departures are IMPORTED from the
+ *    supplier (the supplier owns them) instead of created from the fixture. Bookings on
+ *    them go through BookingService too, so they get real supplier holds.
  *
  * @package TourBooking
  */
@@ -39,6 +43,9 @@ final class Seeder {
 	public const IMAGE_META = '_wptb_seed_image';
 
 	private string $base_dir = '';
+
+	/** @var array<string,string> Task 3: tour slug => supplier product id (supplier mode only). */
+	private array $products = array();
 
 	public function __construct( private Plugin $plugin ) {}
 
@@ -96,11 +103,15 @@ final class Seeder {
 			foreach ( (array) ( $data['destinations'] ?? array() ) as $destination ) {
 				$this->destination( (array) $destination, 0 );
 			}
-			$tour_ids = array();
+			$this->products = $this->plugin->supplier() ? self::supplier_products( $data ) : array();
+			$tour_ids       = array();
 			foreach ( (array) ( $data['tours'] ?? array() ) as $tour ) {
 				$tour                       = (array) $tour;
 				$tour_ids[ $tour['slug'] ] = $this->tour( $tour );
 				$this->featured_image( $tour_ids[ $tour['slug'] ], (array) ( $tour['image'] ?? array() ) );
+			}
+			if ( $this->products ) {
+				$this->import_supplier_departures();
 			}
 			foreach ( (array) ( $data['bookings'] ?? array() ) as $booking ) {
 				$this->booking( (array) $booking, $tour_ids, (array) ( $data['tours'] ?? array() ) );
@@ -216,6 +227,12 @@ final class Seeder {
 			++$this->stats['tours'];
 		}
 
+		if ( isset( $this->products[ $tour['slug'] ] ) ) {
+			// Sold from the supplier's inventory: departures come from the supplier.
+			update_post_meta( $tour_id, \TourBooking\Supplier\AvailabilitySync::PRODUCT_META, $this->products[ $tour['slug'] ] );
+			return $tour_id;
+		}
+
 		foreach ( (array) ( $tour['departures'] ?? array() ) as $departure ) {
 			[ $date, $time ] = $this->slot( (array) $departure );
 			try {
@@ -253,8 +270,7 @@ final class Seeder {
 			++$this->stats['skipped'];
 			return;
 		}
-		[ $date, $time ] = $this->slot( (array) $slot );
-		$departure       = $this->plugin->departures()->find_slot( $tour_id, $date, $time );
+		$departure = $this->find_departure( $item['tour'], (int) $item['departure'], $tour_ids, $tours );
 		if ( ! $departure ) {
 			++$this->stats['skipped'];
 			return;
@@ -295,10 +311,44 @@ final class Seeder {
 			$tour = (array) $tour;
 			if ( $tour['slug'] === $slug && isset( $tour['departures'][ $index ], $tour_ids[ $slug ] ) ) {
 				[ $date, $time ] = $this->slot( (array) $tour['departures'][ $index ] );
-				return $this->plugin->departures()->find_slot( $tour_ids[ $slug ], $date, $time );
+				$found           = $this->plugin->departures()->find_slot( $tour_ids[ $slug ], $date, $time );
+				if ( ! $found && isset( $this->products[ $slug ] ) ) {
+					// Imported from the supplier, which may have seeded on another day: the
+					// fixture's departure index is the tour's n-th upcoming departure.
+					$upcoming = $this->plugin->departures()->upcoming_for_tour( $tour_ids[ $slug ], $this->plugin->rules()->cutoff_local() );
+					$found    = $upcoming[ $index ] ?? null;
+				}
+				return $found;
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * @param array<string,mixed> $data
+	 * @return array<string,string> tour slug => supplier product id
+	 */
+	public static function supplier_products( array $data ): array {
+		$map = array();
+		foreach ( (array) ( $data['supplier']['products'] ?? array() ) as $product ) {
+			$product = (array) $product;
+			if ( ! empty( $product['tour'] ) && ! empty( $product['id'] ) ) {
+				$map[ (string) $product['tour'] ] = (string) $product['id'];
+			}
+		}
+		return $map;
+	}
+
+	private function import_supplier_departures(): void {
+		$module = $this->plugin->supplier();
+		$before = (int) Db::wpdb()->get_var( 'SELECT COUNT(*) FROM ' . Db::table( 'departures' ) . ' WHERE supplier_departure_id IS NOT NULL' ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$module->sync()->forget_products();
+		$result = $module->sync()->pull( true );
+		if ( ! $result['ok'] ) {
+			throw new \RuntimeException( 'Could not import departures from the supplier: ' . ( $result['error'] ?? 'unknown error' ) );
+		}
+		$after                      = (int) Db::wpdb()->get_var( 'SELECT COUNT(*) FROM ' . Db::table( 'departures' ) . ' WHERE supplier_departure_id IS NOT NULL' ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$this->stats['departures'] += max( 0, $after - $before );
 	}
 
 	/** @return array{0:string,1:string} Site-local date and time for a fixture slot. */

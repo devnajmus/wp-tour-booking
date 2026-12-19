@@ -99,8 +99,14 @@ final class CustomerCancellation {
 		);
 	}
 
-	/** @return string The booking's refund state afterwards (done | failed | requested). */
-	public function refund_once( Booking $booking ): string {
+	/**
+	 * Refund a cancelled paid booking exactly once (compare-and-swap on refund_state).
+	 *
+	 * @param string $why Who or what cancelled it, for the refund reason and notes:
+	 *                    'customer' (self-cancel) or 'supplier' (the tour operator refused).
+	 * @return string The booking's refund state afterwards (done | failed | requested).
+	 */
+	public function refund_once( Booking $booking, string $why = 'customer' ): string {
 		if ( ! $this->repository->claim_refund( $booking->id ) ) {
 			$fresh = $this->repository->find( $booking->id );
 			return $fresh ? $fresh->refund_state : Booking::REFUND_FAILED;
@@ -108,7 +114,7 @@ final class CustomerCancellation {
 
 		$order = $booking->order_id ? wc_get_order( $booking->order_id ) : null;
 		if ( ! $order ) {
-			return $this->refund_failed( $booking, null, 'order not found' );
+			return $this->refund_failed( $booking, null, 'order not found', $why );
 		}
 
 		$item     = $booking->order_item_id ? $order->get_item( $booking->order_item_id ) : null;
@@ -123,7 +129,11 @@ final class CustomerCancellation {
 		$args = array(
 			'amount'         => wc_format_decimal( $amount, wc_get_price_decimals() ),
 			/* translators: %s: booking reference */
-			'reason'         => sprintf( __( 'Booking %s cancelled by the customer', 'tour-booking' ), $booking->booking_ref ),
+			'reason'         => 'supplier' === $why
+				/* translators: %s: booking reference */
+				? sprintf( __( 'Booking %s could not be confirmed by the tour operator', 'tour-booking' ), $booking->booking_ref )
+				/* translators: %s: booking reference */
+				: sprintf( __( 'Booking %s cancelled by the customer', 'tour-booking' ), $booking->booking_ref ),
 			'order_id'       => $order->get_id(),
 			'refund_payment' => true,
 			'restock_items'  => false,
@@ -143,18 +153,21 @@ final class CustomerCancellation {
 			$refund = new \WP_Error( 'wptb_refund_exception', $e->getMessage() );
 		}
 		if ( is_wp_error( $refund ) ) {
-			return $this->refund_failed( $booking, $order, $refund->get_error_message() );
+			return $this->refund_failed( $booking, $order, $refund->get_error_message(), $why );
 		}
 
 		$this->repository->set_refund_state( $booking->id, Booking::REFUND_DONE, (int) $refund->get_id(), Booking::REFUND_REQUESTED );
 		return Booking::REFUND_DONE;
 	}
 
-	private function refund_failed( Booking $booking, ?\WC_Order $order, string $error ): string {
+	private function refund_failed( Booking $booking, ?\WC_Order $order, string $error, string $why = 'customer' ): string {
 		$this->repository->set_refund_state( $booking->id, Booking::REFUND_FAILED, null, Booking::REFUND_REQUESTED );
 		$message = sprintf(
-			/* translators: 1: booking reference, 2: amount, 3: error */
-			__( 'Booking %1$s was cancelled by the customer, but the automatic refund of %2$s failed: %3$s. Refund the customer manually.', 'tour-booking' ),
+			'supplier' === $why
+				/* translators: 1: booking reference, 2: amount, 3: error */
+				? __( 'Booking %1$s could not be confirmed by the tour operator and was cancelled, but the automatic refund of %2$s failed: %3$s. Refund the customer manually.', 'tour-booking' )
+				/* translators: 1: booking reference, 2: amount, 3: error */
+				: __( 'Booking %1$s was cancelled by the customer, but the automatic refund of %2$s failed: %3$s. Refund the customer manually.', 'tour-booking' ),
 			$booking->booking_ref,
 			\TourBooking\Support\Format::money( $booking->total, $booking->currency ),
 			rtrim( trim( $error ), '. ' ) // Gateway messages often end in a full stop; the sentence adds its own.

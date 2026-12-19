@@ -104,6 +104,16 @@ final class TourDetailsMetaBox {
 				$base = 'wptb_dep[' . $departure->id . ']';
 				$past = $departure->starts_at() <= $this->rules->clock()->now();
 				?>
+				<?php if ( $departure->is_linked() ) : ?>
+				<tr class="wptb-supplier<?php echo $past ? ' wptb-past' : ''; ?>">
+					<td><?php echo esc_html( Format::departure( $departure ) ); ?><?php echo $past ? ' <em>(' . esc_html__( 'past', 'tour-booking' ) . ')</em>' : ''; ?><br><small><?php echo esc_html( sprintf( /* translators: %s: supplier departure id */ __( 'Supplier: %s', 'tour-booking' ), (string) $departure->supplier_departure_id ) ); ?></small></td>
+					<td><?php echo esc_html( (string) $departure->capacity ); ?><br><small><?php echo esc_html( sprintf( /* translators: 1: seats free at the supplier, 2: seats the supplier holds for us */ __( '%1$s free + %2$s ours at supplier', 'tour-booking' ), null === $departure->supplier_available ? '?' : (string) $departure->supplier_available, null === $departure->supplier_held_by_us ? '?' : (string) $departure->supplier_held_by_us ) ); ?></small></td>
+					<td><?php echo esc_html( (string) $departure->seats_reserved ); ?></td>
+					<td><?php echo esc_html( Departure::STATUS_SCHEDULED === $departure->status ? __( 'Scheduled', 'tour-booking' ) : __( 'Closed by supplier', 'tour-booking' ) ); ?><br><small><?php echo esc_html( $departure->supplier_synced_at ? sprintf( /* translators: %s: date and time */ __( 'synced %s', 'tour-booking' ), (string) get_date_from_gmt( $departure->supplier_synced_at, 'M j, H:i' ) ) : __( 'not synced yet', 'tour-booking' ) ); ?></small></td>
+					<td>&mdash;</td>
+				</tr>
+					<?php continue; ?>
+				<?php endif; ?>
 				<tr<?php echo $past ? ' class="wptb-past"' : ''; ?>>
 					<td><?php echo esc_html( Format::departure( $departure ) ); ?><?php echo $past ? ' <em>(' . esc_html__( 'past', 'tour-booking' ) . ')</em>' : ''; ?></td>
 					<td><input type="number" name="<?php echo esc_attr( $base ); ?>[capacity]" min="<?php echo esc_attr( (string) max( 1, $departure->seats_reserved ) ); ?>" max="<?php echo esc_attr( (string) self::MAX_CAPACITY ); ?>" value="<?php echo esc_attr( (string) $departure->capacity ); ?>" class="small-text"></td>
@@ -195,6 +205,18 @@ final class TourDetailsMetaBox {
 			return array( $this->notice( 'error', __( 'Ignored a departure that does not belong to this tour.', 'tour-booking' ) ) );
 		}
 		$label = Format::departure( $departure );
+
+		if ( $departure->is_linked() ) {
+			// Task 3: the supplier owns this departure's capacity and status; the next sync would
+			// overwrite a local edit anyway, so refuse it rather than pretend it took effect.
+			$wanted_status   = isset( $row['status'] ) && is_string( $row['status'] ) && $row['status'] !== $departure->status;
+			$wanted_capacity = isset( $row['capacity'] ) && is_scalar( $row['capacity'] ) && '' !== (string) $row['capacity'] && (int) $row['capacity'] !== $departure->capacity;
+			if ( ! empty( $row['delete'] ) || $wanted_status || $wanted_capacity ) {
+				/* translators: %s: departure date */
+				return array( $this->notice( 'warning', sprintf( __( 'Departure %s is managed by the tour operator (supplier): its seats and status are synchronised from the supplier and cannot be changed here.', 'tour-booking' ), $label ) ) );
+			}
+			return array();
+		}
 
 		if ( ! empty( $row['delete'] ) ) {
 			if ( $this->departures->delete_if_unbooked( $id ) ) {

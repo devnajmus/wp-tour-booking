@@ -44,3 +44,5 @@ tests_add_filter(
 require $wptb_tests_dir . '/includes/bootstrap.php';
 require_once __DIR__ . '/TestCase.php';
 require_once __DIR__ . '/WooTestCase.php';
+require_once __DIR__ . '/support/InProcessSupplier.php';
+require_once __DIR__ . '/support/SupplierFixtures.php';

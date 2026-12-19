@@ -125,7 +125,20 @@ if [[ "${WOOCOMMERCE:-1}" == "1" ]]; then
 fi
 
 # 6. Demo data (idempotent: tours matched by slug, bookings by fixed idempotency keys).
+#    Task 3 (SUPPLIER=1): tours sold from the supplier are mapped to its products and their
+#    departures imported from it; demo bookings on them get real supplier holds.
+if [[ "${WPTB_SUPPLIER:-1}" == "1" ]]; then
+	if ! $WP eval 'exit( defined( "WPTB_SUPPLIER_KEY" ) && "" !== WPTB_SUPPLIER_KEY ? 0 : 1 );' --skip-plugins --skip-themes; then
+		log "ERROR: supplier credentials not found in /run/wptb-supplier (is the supplier service healthy?)"
+		exit 9
+	fi
+	$WP tour-booking supplier-setup --file=/fixtures/tours.json
+fi
 $WP tour-booking seed --file=/fixtures/tours.json
+if [[ "${WPTB_SUPPLIER:-1}" == "1" ]]; then
+	# The cron service is held back during setup: converge demo bookings here, then verify.
+	$WP tour-booking supplier-reconcile --fix --converge-all
+fi
 
 # 7. Demo site dressing (home page, menu, footer; NOT part of the plugin). DEMO_SITE=0 skips it.
 if [[ "${DEMO_SITE:-1}" == "1" ]]; then

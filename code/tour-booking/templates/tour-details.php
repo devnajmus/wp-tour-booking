@@ -73,8 +73,14 @@ $duration = Format::duration( (int) $args['duration_days'] );
 					<div><dt><?php esc_html_e( 'How booking works', 'tour-booking' ); ?></dt>
 						<dd>
 							<?php
-							if ( \TourBooking\Commerce\Integration::payments_enabled() ) {
+							$supplier_tour = ! empty( $args['supplier_tour'] );
+							if ( ! empty( $args['payments'] ) && $supplier_tour ) {
+								// Task 3: confirmed by the tour operator after payment, not by the payment itself.
+								esc_html_e( 'Choose a date and pay securely online. Your seats are held while you check out. This tour is run by our partner tour operator: once your payment goes through, we confirm your seats with them, usually within a minute, and e-mail you the confirmation. If they cannot confirm your seats, you get a full refund automatically. You can manage or cancel your booking from your account.', 'tour-booking' );
+							} elseif ( ! empty( $args['payments'] ) ) {
 								esc_html_e( 'Choose a date and pay securely online. Your seats are held while you check out and confirmed the moment your payment goes through. You can manage or cancel your booking from your account.', 'tour-booking' );
+							} elseif ( $supplier_tour ) {
+								esc_html_e( 'Your seats are held with our partner tour operator as soon as you send the request. Our team then confirms the booking by e-mail. No payment is taken online.', 'tour-booking' );
 							} else {
 								esc_html_e( 'Your seats are held as soon as you send the request. Our team then confirms the booking by e-mail. No payment is taken online.', 'tour-booking' );
 							}

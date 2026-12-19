@@ -3,6 +3,7 @@
 #   ./bin/up.sh            start everything and wait for setup to finish (recommended)
 #   docker compose up -d   same, without waiting
 #   ./bin/test.sh          PHPUnit integration suite
+#   ./bin/supplier.sh      mock supplier controls (other agencies' sales, outages, ...)
 #
 # All credentials below are throw-away LOCAL development values, not secrets.
 
@@ -26,8 +27,17 @@ x-wp-config-extra: &wp-config-extra
     define( 'DISABLE_WP_CRON', true );
     // WooCommerce + WP-CLI peak at ~130 MB, above the PHP images' 128M default.
     define( 'WP_MEMORY_LIMIT', '256M' );
+    // Task 3: the mock supplier issues our agency key and ping secret on first boot into a
+    // shared volume; read them from there (never stored in the database or in this file).
+    // SUPPLIER=0 runs the Task 2 site without the supplier synchronisation.
+    if ( '1' === getenv( 'WPTB_SUPPLIER' ) && is_readable( '/run/wptb-supplier/agency.key' ) ) {
+      define( 'WPTB_SUPPLIER_URL', 'http://supplier:8080' );
+      define( 'WPTB_SUPPLIER_KEY', trim( (string) file_get_contents( '/run/wptb-supplier/agency.key' ) ) );
+      define( 'WPTB_SUPPLIER_PING_SECRET', trim( (string) @file_get_contents( '/run/wptb-supplier/ping.secret' ) ) );
+    }
   # Enables docker/mu-plugins/dev-test-gateway.php (fake card payments). Local only.
   WPTB_DEV_GATEWAY: "1"
+  WPTB_SUPPLIER: "${SUPPLIER:-1}"
 
 services:
   db:
@@ -52,6 +62,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      supplier:
+        condition: service_healthy
     ports:
       - "${WP_PORT:-8080}:80"
     environment:
@@ -62,6 +74,7 @@ services:
       - wp_data:/var/www/html
       - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
       - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - supplier_secrets:/run/wptb-supplier:ro
     healthcheck:
       # Ready = entrypoint has written wp-config.php AND Apache serves a static core file.
       test: ["CMD-SHELL", "test -f /var/www/html/wp-config.php && curl -fsS -o /dev/null http://localhost/wp-includes/images/blank.gif"]
@@ -79,6 +92,8 @@ services:
       db:
         condition: service_healthy
       wordpress:
+        condition: service_healthy
+      supplier:
         condition: service_healthy
     environment:
       <<: [*db-env, *wp-config-extra]
@@ -101,6 +116,7 @@ services:
       - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
       - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
       - ./docker/setup.sh:/scripts/setup.sh:ro
+      - supplier_secrets:/run/wptb-supplier:ro
       - ./fixtures:/fixtures:ro
       - ./docker/demo:/demo:ro
     entrypoint: ["bash", "/scripts/setup.sh"]
@@ -127,7 +143,36 @@ services:
       - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
       - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
       - ./docker/cron.sh:/scripts/cron.sh:ro
+      - supplier_secrets:/run/wptb-supplier:ro
     entrypoint: ["sh", "/scripts/cron.sh"]
+    restart: unless-stopped
+
+  # Task 3: mock tour supplier ("Atlas Excursions"), shared by several agencies. Plain PHP
+  # + SQLite, no build. On first boot it creates its database, seeds products, departures
+  # and OTHER agencies' sales from fixtures/tours.json, and issues credentials:
+  #   supplier_secrets -> our agency key + ping secret (mounted read-only into WordPress)
+  #   supplier_sim     -> the other agencies' keys + the simulator admin token (supplier
+  #                       and test runner only; never visible to WordPress)
+  # Its API is internal to the compose network; ./bin/supplier.sh drives it.
+  supplier:
+    image: php:8.3-cli
+    environment:
+      SUPPLIER_TIMEZONE: "${WP_TIMEZONE:-Europe/London}"
+      SUPPLIER_FIXTURE: /fixtures/tours.json
+      AGENCY_PING_URL: "http://wordpress/?rest_route=/tour-booking/v1/supplier/ping"
+    volumes:
+      - ./supplier:/app:ro
+      - ./fixtures:/fixtures:ro
+      - supplier_data:/data
+      - supplier_secrets:/secrets/agency
+      - supplier_sim:/secrets/sim
+    entrypoint: ["sh", "/app/entrypoint.sh"]
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8080/health') ? 0 : 1);"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
     restart: unless-stopped
 
   mailpit:
@@ -151,6 +196,7 @@ services:
       MAILPIT_HOST: mailpit   # WP-CLI processes started by the adversarial suite send mail too
       MAILPIT_PORT: 1025
       WPTB_HTTP_BASE: "http://wordpress"
+      WPTB_SUPPLIER_BASE: "http://supplier:8080"
       WPTB_HTTP_HOST: "localhost:${WP_PORT:-8080}"
     working_dir: /repo
     volumes:
@@ -160,10 +206,15 @@ services:
       - wp_data:/var/www/html
       - ./code/tour-booking:/var/www/html/wp-content/plugins/tour-booking
       - ./docker/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - supplier_secrets:/run/wptb-supplier:ro
+      - supplier_sim:/run/wptb-supplier-sim:ro
     entrypoint: ["bash", "/repo/docker/phpunit/entrypoint.sh"]
 
 volumes:
   db_data:
   wp_data:
+  supplier_data:
+  supplier_secrets:
+  supplier_sim:
   vendor:
   composer_cache:

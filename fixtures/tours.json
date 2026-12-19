@@ -469,5 +469,35 @@
     { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f605", "customer": "david", "tour": "iceland-golden-circle", "departure": 1, "seats": 3, "state": "paid" },
     { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f606", "customer": "david", "tour": "porto-wine-cellars", "departure": 1, "seats": 2, "state": "failed" },
     { "key": "7a1e2b3c-4d5e-4f60-8a71-b2c3d4e5f607", "customer": "david", "tour": "lisbon-old-town-walk", "departure": 2, "seats": 2, "state": "expired" }
-  ]
+  ],
+  "_comment_supplier": "Task 3 mock supplier (Atlas Excursions), loaded by the supplier container and by `wp tour-booking supplier-setup`. Eight tours are sold from the supplier's shared inventory; lisbon-old-town-walk and rome-food-trastevere are operated by the agency itself (local inventory, as in Tasks 0-2). other_agency_sales are seats already sold or held by OTHER agencies on the same supplier, so the pool is genuinely shared (e.g. iceland-golden-circle's first departure has 1 seat left, kyoto-arashiyama-bike's first is sold out by other agencies).",
+  "supplier": {
+    "products": [
+      { "id": "ATL-PORTO-WINE", "tour": "porto-wine-cellars" },
+      { "id": "ATL-DOURO-3D", "tour": "douro-valley-3-day" },
+      { "id": "ATL-ROME-COLOSSEUM", "tour": "rome-colosseum-forum" },
+      { "id": "ATL-FLORENCE-UFFIZI", "tour": "florence-uffizi" },
+      { "id": "ATL-ICE-GOLDEN", "tour": "iceland-golden-circle" },
+      { "id": "ATL-ICE-AURORA", "tour": "iceland-northern-lights" },
+      { "id": "ATL-KYOTO-TEA", "tour": "kyoto-temples-tea" },
+      { "id": "ATL-KYOTO-BIKE", "tour": "kyoto-arashiyama-bike" }
+    ],
+    "other_agency_sales": [
+      { "agency": "globetrotter", "tour": "porto-wine-cellars", "departure": 1, "seats": 4 },
+      { "agency": "globetrotter", "tour": "douro-valley-3-day", "departure": 0, "seats": 5 },
+      { "agency": "globetrotter", "tour": "rome-colosseum-forum", "departure": 0, "seats": 12 },
+      { "agency": "wanderlust", "tour": "rome-colosseum-forum", "departure": 0, "seats": 4 },
+      { "agency": "wanderlust", "tour": "rome-colosseum-forum", "departure": 1, "seats": 6 },
+      { "agency": "wanderlust", "tour": "florence-uffizi", "departure": 0, "seats": 7 },
+      { "agency": "globetrotter", "tour": "florence-uffizi", "departure": 1, "seats": 3 },
+      { "agency": "globetrotter", "tour": "iceland-golden-circle", "departure": 0, "seats": 10 },
+      { "agency": "wanderlust", "tour": "iceland-golden-circle", "departure": 0, "seats": 5 },
+      { "agency": "wanderlust", "tour": "iceland-golden-circle", "departure": 1, "seats": 4 },
+      { "agency": "wanderlust", "tour": "iceland-northern-lights", "departure": 1, "seats": 10 },
+      { "agency": "globetrotter", "tour": "kyoto-temples-tea", "departure": 0, "seats": 2 },
+      { "agency": "wanderlust", "tour": "kyoto-temples-tea", "departure": 1, "seats": 2, "status": "held" },
+      { "agency": "globetrotter", "tour": "kyoto-arashiyama-bike", "departure": 0, "seats": 8 },
+      { "agency": "wanderlust", "tour": "kyoto-arashiyama-bike", "departure": 1, "seats": 3 }
+    ]
+  }
 }

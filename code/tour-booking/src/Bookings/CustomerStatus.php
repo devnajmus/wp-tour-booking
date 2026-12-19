@@ -24,15 +24,31 @@ final class CustomerStatus {
 		return BookingStatus::Expired === $booking->status && Booking::REFUND_NONE !== $booking->refund_state;
 	}
 
+	/**
+	 * Task 3: paid (or confirmed by us), but the tour operator has not confirmed the seats yet.
+	 * Only bookings that were handed to a supplier have a supplier state other than 'none'.
+	 */
+	public static function awaiting_supplier( Booking $booking ): bool {
+		return BookingStatus::Confirmed === $booking->status
+			&& Booking::SUPPLIER_NONE !== $booking->supplier_state
+			&& Booking::SUPPLIER_CONFIRMED !== $booking->supplier_state;
+	}
+
 	public static function label( Booking $booking ): string {
 		if ( self::paid_without_seats( $booking ) ) {
 			return Booking::REFUND_DONE === $booking->refund_state ? __( 'Refunded', 'tour-booking' ) : __( 'Refund due', 'tour-booking' );
+		}
+		if ( self::awaiting_supplier( $booking ) ) {
+			return __( 'Confirming', 'tour-booking' );
 		}
 		return $booking->status->label();
 	}
 
 	/** CSS modifier for the status pill. */
 	public static function css_class( Booking $booking ): string {
+		if ( self::awaiting_supplier( $booking ) ) {
+			return 'pending';
+		}
 		return self::paid_without_seats( $booking ) ? 'refund' : $booking->status->value;
 	}
 
@@ -43,6 +59,14 @@ final class CustomerStatus {
 	 */
 	public static function message( Booking $booking ): ?array {
 		$amount = Format::money( $booking->total, $booking->currency );
+		if ( self::awaiting_supplier( $booking ) ) {
+			return array(
+				'type' => 'info',
+				'text' => $booking->paid_at
+					? __( 'Payment received - we are confirming your seats with the tour operator. You will get an e-mail as soon as they are confirmed.', 'tour-booking' )
+					: __( 'We are confirming your seats with the tour operator. You will get an e-mail as soon as they are confirmed.', 'tour-booking' ),
+			);
+		}
 		switch ( $booking->status ) {
 			case BookingStatus::Held:
 				if ( ! $booking->expires_at ) {
@@ -78,7 +102,9 @@ final class CustomerStatus {
 					'text' => __( 'This seat hold expired before payment, so the seats were released. You were not charged.', 'tour-booking' ),
 				);
 			case BookingStatus::Cancelled:
-				$text = __( 'This booking was cancelled.', 'tour-booking' );
+				$text = 'supplier_rejected' === $booking->cancel_reason
+					? __( 'The tour operator could not confirm these seats, so this booking was cancelled.', 'tour-booking' )
+					: __( 'This booking was cancelled.', 'tour-booking' );
 				if ( Booking::REFUND_DONE === $booking->refund_state ) {
 					$text .= ' ' . __( 'A refund was issued to your original payment method.', 'tour-booking' );
 				} elseif ( in_array( $booking->refund_state, array( Booking::REFUND_FAILED, Booking::REFUND_REQUESTED, Booking::REFUND_DUE ), true ) ) {

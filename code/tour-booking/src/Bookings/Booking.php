@@ -40,7 +40,32 @@ final class Booking {
 		public readonly string $refund_state = self::REFUND_NONE,
 		public readonly ?int $refund_id = null,
 		public readonly string $owner_token = '',
+		public readonly string $supplier_state = self::SUPPLIER_NONE,
+		public readonly string $supplier_reference = '',
+		public readonly int $supplier_generation = 0,
+		public readonly ?string $supplier_hold_id = null,
+		public readonly ?string $supplier_hold_expires_at = null,
+		public readonly int $supplier_attempts = 0,
+		public readonly ?string $supplier_next_attempt_at = null,
+		public readonly string $supplier_error = '',
+		public readonly string $supplier_flag = '',
 	) {}
+
+	/*
+	 * Supplier reservation state (Task 3), for bookings on supplier-linked departures:
+	 * none      not linked, or nothing asked of the supplier yet
+	 * requested a hold request was sent and its outcome is not known yet
+	 * held      the supplier holds the seats for us (until supplier_hold_expires_at)
+	 * confirmed the supplier confirmed the booking (final)
+	 * released  the supplier hold or booking was given back (reference tombstoned)
+	 * rejected  the supplier definitively refused (sold out, closed, hold lost)
+	 */
+	public const SUPPLIER_NONE      = 'none';
+	public const SUPPLIER_REQUESTED = 'requested';
+	public const SUPPLIER_HELD      = 'held';
+	public const SUPPLIER_CONFIRMED = 'confirmed';
+	public const SUPPLIER_RELEASED  = 'released';
+	public const SUPPLIER_REJECTED  = 'rejected';
 
 	public const REFUND_NONE      = 'none';
 	public const REFUND_REQUESTED = 'requested';
@@ -84,6 +109,15 @@ final class Booking {
 			(string) ( $row->refund_state ?? self::REFUND_NONE ),
 			isset( $row->refund_id ) ? (int) $row->refund_id : null,
 			(string) ( $row->owner_token ?? '' ),
+			(string) ( $row->supplier_state ?? self::SUPPLIER_NONE ),
+			(string) ( $row->supplier_reference ?? '' ),
+			(int) ( $row->supplier_generation ?? 0 ),
+			$row->supplier_hold_id ?? null,
+			$row->supplier_hold_expires_at ?? null,
+			(int) ( $row->supplier_attempts ?? 0 ),
+			$row->supplier_next_attempt_at ?? null,
+			(string) ( $row->supplier_error ?? '' ),
+			(string) ( $row->supplier_flag ?? '' ),
 		);
 	}
 }

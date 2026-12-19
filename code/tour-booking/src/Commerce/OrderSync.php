@@ -201,6 +201,16 @@ final class OrderSync {
 				$problems[] = sprintf( __( 'The seat hold for %s has expired. Please book again from the tour page.', 'tour-booking' ), $this->cart->line_name( $booking ) );
 				continue;
 			}
+			/**
+			 * Task 3: last check before money moves. A supplier-linked booking must have a live
+			 * supplier hold covering the payment window; a listener extends it (or reports why it
+			 * cannot) and returns a customer-facing problem, or null.
+			 */
+			$problem = apply_filters( 'wptb_checkout_hold_problem', null, $this->repository->find( $booking->id ) ?? $booking, $this->cart->line_name( $booking ) );
+			if ( is_string( $problem ) && '' !== $problem ) {
+				$problems[] = $problem;
+				continue;
+			}
 
 			$name = trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() );
 			$this->repository->update_customer(
@@ -247,6 +257,14 @@ final class OrderSync {
 					sprintf( __( 'The seats for booking %s are no longer held, so this order can no longer be paid. Please book again from the tour page.', 'tour-booking' ), $booking->booking_ref ),
 					'error'
 				);
+				continue;
+			}
+			if ( BookingStatus::Held === $booking->status ) {
+				// Task 3: a supplier-linked hold must be live at the supplier before paying.
+				$problem = apply_filters( 'wptb_checkout_hold_problem', null, $booking, $this->cart->line_name( $booking ) );
+				if ( is_string( $problem ) && '' !== $problem ) {
+					wc_add_notice( $problem, 'error' );
+				}
 			}
 		}
 	}
@@ -630,7 +648,9 @@ final class OrderSync {
 		}
 		/* translators: 1: booking reference, 2: reason */
 		$note = sprintf( __( 'Booking %1$s cancelled (%2$s); its seats were released.', 'tour-booking' ), $booking->booking_ref, str_replace( '_', ' ', $booking->cancel_reason ) );
-		if ( $order->is_paid() && 'customer' !== $booking->cancel_reason ) {
+		if ( 'supplier_rejected' === $booking->cancel_reason ) {
+			$note .= ' ' . __( 'The tour operator could not confirm it; a full refund is issued automatically.', 'tour-booking' );
+		} elseif ( $order->is_paid() && 'customer' !== $booking->cancel_reason ) {
 			$note .= ' ' . __( 'No refund was issued automatically: refund the customer if due.', 'tour-booking' );
 		}
 		$order->add_order_note( $note );

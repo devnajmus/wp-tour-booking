@@ -29,6 +29,7 @@ final class Activator {
 	public static function deactivate(): void {
 		TourLookup::unschedule();
 		\TourBooking\Commerce\HoldSweeper::unschedule();
+		\TourBooking\Supplier\SupplierWorker::unschedule();
 		flush_rewrite_rules();
 	}
 

@@ -322,6 +322,9 @@ final class CartBridge {
 		if ( BookingStatus::Held !== $booking->status || $booking->hold_lapsed( $now_utc ) ) {
 			return 'expired';
 		}
+		if ( apply_filters( 'wptb_hold_lost_externally', false, $booking ) ) {
+			return 'expired'; // Task 3: the supplier no longer holds these seats for us.
+		}
 		$departure = $this->departures->find( $booking->departure_id );
 		if ( ! $departure || ! $departure->is_scheduled() || ! $this->bookings->rules()->is_bookable( $departure ) ) {
 			return 'unavailable';

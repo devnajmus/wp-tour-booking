@@ -43,6 +43,7 @@ final class Plugin {
 	private TourSearch $search;
 	private TourLookup $lookup;
 	private ?Integration $commerce = null;
+	private ?Supplier\Module $supplier = null;
 
 	public static function instance(): self {
 		return self::$instance ??= new self();
@@ -88,6 +89,11 @@ final class Plugin {
 
 		( new BookingFormHandler( $this->bookings, $this->commerce?->cart() ) )->register_hooks();
 
+		// Task 3: supplier availability synchronisation (only when a supplier is configured).
+		if ( Supplier\Module::configured() ) {
+			$this->use_supplier( Supplier\Module::http_client(), Supplier\Module::ping_secret() );
+		}
+
 		if ( is_admin() ) {
 			( new TourDetailsMetaBox( $this->departures, $this->rules ) )->register_hooks();
 			( new BookingsPage( $this->bookings, $this->booking_repository ) )->register_hooks();
@@ -125,6 +131,27 @@ final class Plugin {
 	/** The WooCommerce integration, or null when WooCommerce is not active. */
 	public function commerce(): ?Integration {
 		return $this->commerce;
+	}
+
+	/**
+	 * Switch the supplier synchronisation on with the given client (tests inject one).
+	 * Replaces a previous supplier module, if any.
+	 */
+	public function use_supplier( Supplier\SupplierClient $client, string $ping_secret = '' ): Supplier\Module {
+		$this->supplier?->unregister_hooks();
+		$this->supplier = new Supplier\Module( $client, $this->bookings, $this->booking_repository, $this->departures, $this->commerce, $ping_secret );
+		$this->supplier->register_hooks();
+		return $this->supplier;
+	}
+
+	public function disable_supplier(): void {
+		$this->supplier?->unregister_hooks();
+		$this->supplier = null;
+	}
+
+	/** The supplier synchronisation, or null when no supplier is configured. */
+	public function supplier(): ?Supplier\Module {
+		return $this->supplier;
 	}
 
 	public function reconciler(): Reconciler {
